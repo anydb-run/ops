@@ -1,0 +1,112 @@
+import { mkdir } from 'node:fs/promises'
+import { homedir, hostname } from 'node:os'
+import { join } from 'node:path'
+import { HOST_IPV4, HOST_NAME, HOST_PORT } from 'lib/host/flat.js'
+import $ from 'lib/zx.js'
+import { sysBuild } from './build.js'
+import { hostMeshIp } from './host.js'
+import { keyEnsure, sshBash, sshOptLi } from './ssh.js'
+import { SYNC_CHANGED_LI, SYNC_MISE_CHANGED, diskSync } from './sync.js'
+
+const optRead = (opt_li, key, def_val) => {
+    const found = opt_li.find(([k]) => k === key)
+    return found ? found[1] : def_val
+  },
+  hostSwitch = async (name, ip, port, sys_path, local_name) => {
+    const is_local = name === local_name,
+      cur_path = is_local
+        ? (await $`readlink -f /run/current-system`.quiet()).stdout.trim()
+        : (
+            await sshBash(ip, 'readlink -f /run/current-system', port)
+          ).stdout.trim()
+
+    if (cur_path === sys_path) {
+      console.log(
+        '==> ' + name + ' already at ' + sys_path + ', skipping Nix switch'
+      )
+      return
+    }
+    console.log('==> Switching Nix system on ' + name + ' (' + ip + ')...')
+    if (is_local) {
+      await $`nix-env -p /nix/var/nix/profiles/system --set ${sys_path}`
+      await $`NIXOS_NO_CHECK=1 ${sys_path + '/bin/switch-to-configuration'} switch`
+      return
+    }
+    await keyEnsure()
+    const ssh_opts = '-p ' + port + ' ' + sshOptLi().join(' ')
+    await $`NIX_SSHOPTS=${ssh_opts} nix-copy-closure --to -s ${'root@' + ip} ${sys_path}`
+    const sw_sh = [
+      'set -euo pipefail',
+      'nix-env -p /nix/var/nix/profiles/system --set ' + sys_path,
+      'systemd-run --collect --wait --pipe --service-type=exec --unit=deploy-switch -E NIXOS_NO_CHECK=1 ' +
+        sys_path +
+        '/bin/switch-to-configuration switch'
+    ].join('\n')
+    await sshBash(ip, sw_sh, port)
+  },
+  hostToolEnsure = async (name, ip, port, upgrade_tools, mise_changed) => {
+    if (upgrade_tools) {
+      console.log('==> Upgrading toolchain on ' + name + '...')
+      await sshBash(ip, '/opt/bin/tool-init --upgrade', port)
+      return
+    }
+    console.log('==> Ensuring tools initialized on ' + name + '...')
+    await sshBash(ip, '/opt/bin/tool-init', port)
+    if (mise_changed) {
+      console.log('==> mise config changed, refreshing mise on ' + name + '...')
+      await sshBash(ip, '/opt/bin/tool-init mise', port)
+    }
+  }
+
+export const OPT_SYNC_ONLY = 1,
+  OPT_UPGRADE_TOOLS = 2,
+  OPT_PREBUILT = 3,
+  OPT_MESH = 4,
+  hostDeployLi = async (host_li, opt_li = []) => {
+    const sync_only = optRead(opt_li, OPT_SYNC_ONLY, false),
+      upgrade_tools = optRead(opt_li, OPT_UPGRADE_TOOLS, false),
+      prebuilt = optRead(opt_li, OPT_PREBUILT, null),
+      use_mesh = optRead(opt_li, OPT_MESH, false),
+      local_name = hostname(),
+      out_li = sync_only ? null : prebuilt || (await sysBuild(host_li))
+
+    // Keep one build per target so GC on the builder can reuse foreign kernels.
+    if (out_li) {
+      const dir = join(homedir(), '.cache', 'ops', 'systems')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      for (const [i, host] of host_li.entries()) {
+        const root = join(dir, 'system-' + host[HOST_NAME])
+        await $`nix-store --realise ${out_li[i]} --add-root ${root}`.quiet()
+      }
+    }
+
+    for (let i = 0; i < host_li.length; ++i) {
+      const item = host_li[i],
+        name = item[HOST_NAME],
+        mesh_ip = use_mesh ? hostMeshIp(name) : '',
+        ip = mesh_ip || item[HOST_IPV4],
+        port = item[HOST_PORT]
+
+      if (!sync_only) {
+        await hostSwitch(name, ip, port, out_li[i], local_name)
+      }
+
+      console.log('==> Syncing disk/ to ' + name + ' (' + ip + ')...')
+      const sync_res = await diskSync(ip, port, name),
+        mise_changed = sync_res[SYNC_MISE_CHANGED],
+        changed_li = sync_res[SYNC_CHANGED_LI]
+      if (changed_li.length > 0) {
+        console.log('    synced ' + changed_li.length + ' changed file(s)')
+      }
+
+      await hostToolEnsure(name, ip, port, upgrade_tools, mise_changed)
+      console.log('==> Done ' + name)
+    }
+
+    if (!sync_only && !prebuilt) {
+      console.log('==> Cleaning unreferenced Nix build caches...')
+      const gc = await $`nix-collect-garbage`.quiet().nothrow()
+      if (gc.exitCode !== 0) console.warn('Nix GC failed:', gc.stderr.trim())
+      else console.log(gc.stdout.trim().split('\n').at(-1))
+    }
+  }

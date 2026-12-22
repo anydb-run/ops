@@ -1,0 +1,40 @@
+#!/usr/bin/env bun
+import { join } from 'node:path'
+
+const ROOT = join(import.meta.dirname, '..'),
+  LINT_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/,
+  KNIP_RE =
+    /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$|(?:^|\/)package\.json$|^knip\.config\.js$/,
+  cmdInherit = (cmd_li, root_dir) =>
+    Bun.spawnSync(cmd_li, {
+      cwd: root_dir,
+      stdout: 'inherit',
+      stderr: 'inherit'
+    }).success,
+  stagedList = (root_dir, diff_filter) => {
+    const res = Bun.spawnSync(
+      [
+        'git',
+        'diff',
+        '--cached',
+        '-z',
+        '--name-only',
+        '--diff-filter=' + diff_filter
+      ],
+      { cwd: root_dir, stdout: 'pipe', stderr: 'inherit' }
+    )
+    if (!res.success) process.exit(res.exitCode || 1)
+    return res.stdout.toString('utf8').split('\0').filter(Boolean)
+  }
+
+if (!cmdInherit(['bun', 'fmt', '--no-script', '--staged'], ROOT)) {
+  process.exit(1)
+}
+const lint_li = stagedList(ROOT, 'ACM').filter((rel) => LINT_EXT_RE.test(rel))
+if (lint_li.length > 0 && !cmdInherit(['bunx', 'oxlint', ...lint_li], ROOT)) {
+  process.exit(1)
+}
+const knip_li = stagedList(ROOT, 'ACMD').filter((rel) => KNIP_RE.test(rel))
+if (knip_li.length > 0 && !cmdInherit(['bunx', 'knip'], ROOT)) {
+  process.exit(1)
+}

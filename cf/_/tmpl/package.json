@@ -1,0 +1,6 @@
+{
+  "name": "@cf-worker/__NAME__",
+  "private": true,
+  "type": "module",
+  "sideEffects": false
+}

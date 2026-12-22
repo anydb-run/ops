@@ -1,0 +1,18 @@
+{
+  "stateVersion": "27.05",
+  "kernel": "linuxPackages_latest",
+  "soft": {
+    "easytier": "2.7.1",
+    "jcode": "1.11.7"
+  },
+  "softHash": {
+    "easytier": {
+      "x86_64-linux": "sha256-jcT4V2x6SXjB8ABjABS3XsiNFy9ssQk15yCS3dXsepo=",
+      "aarch64-linux": "sha256-f014rv50N9fyEwiaxxhJiGZenE0f8WO4rQhjfByIuwo="
+    },
+    "jcode": {
+      "x86_64-linux": "sha256-uBiN639lsSl1cL//IT6OiRU4iV7PdxkBjomBATLHNy8=",
+      "aarch64-linux": "sha256-k0Wyjt5ZthVFVa7yZ14O627DoGSZ1JC3HbP+ecXHsD4="
+    }
+  }
+}

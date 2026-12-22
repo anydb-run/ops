@@ -1,0 +1,9 @@
+{
+  "name": "@anydb/cf",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "dependencies": {
+    "@anydb.run/pg": "link:../../anydb/npm/pg"
+  }
+}

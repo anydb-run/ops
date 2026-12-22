@@ -1,0 +1,13 @@
+/conf/
+/nix/.gen/
+/nix/result*
+.codegraph
+.zcode
+node_modules
+.DS_Store
+*.swp
+*.swo
+*~
+*.tmp
+.env.local
+.env.*.local

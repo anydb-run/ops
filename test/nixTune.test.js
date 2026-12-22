@@ -1,0 +1,190 @@
+import { expect, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import read from '@1-/read'
+import write from '@3-/write'
+
+const shellRun = (cmd, cwd) => {
+    const { exitCode, stderr } = Bun.spawnSync(['bash', '-c', cmd], { cwd })
+    expect(exitCode, stderr.toString()).toBe(0)
+  },
+  sandbox = async (run) => {
+    const dir = await mkdtemp(join(tmpdir(), 'nix-tune-'))
+    try {
+      await run(dir)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+test('sizes socket ceilings and builds without changing TCP defaults', async () => {
+  const script = (await read('./nix/mod/tune.sh'))
+    .replaceAll('/proc/', './proc/')
+    .replaceAll('/run/', './run/')
+  for (const [ram, cpu, ceiling, jobs, cores] of [
+    [1024, 0, 8, 1, 1],
+    [4096, 8, 16, 2, 2],
+    [32768, 96, 64, 16, 2]
+  ]) {
+    await sandbox(async (dir) => {
+      const path = (name) => join(dir, 'proc/sys', name),
+        run = () =>
+          shellRun(
+            `NOFILE=4194304
+             CT_BUCKETS=16384
+             mkdir -p run proc/sys/net/core/rmem_max
+             nproc() { echo ${cpu}; }
+             df() { echo '  8192M'; }
+             mv() { command mv -f "$2" "$3"; }
+             ${script}`,
+            dir
+          )
+      write(join(dir, 'proc/meminfo'), 'MemTotal: ' + ram * 1024 + ' kB\n')
+      write(path('net/ipv4/tcp_rmem'), '4096 131072 6291456\n')
+      write(path('net/core/wmem_max'), '134217728\n')
+      write(path('net/netfilter/nf_conntrack_buckets'), '16384\n')
+      write(path('net/netfilter/nf_conntrack_max'), '16384\n')
+      write(path('vm/dirty_bytes'), '0\n')
+      write(path('vm/dirty_background_bytes'), '0\n')
+      run()
+      run()
+      expect((await read(path('net/ipv4/tcp_rmem'))).trim()).toBe(
+        '4096 131072 ' + ceiling * 1048576
+      )
+      expect((await read(path('net/core/wmem_max'))).trim()).toBe('134217728')
+      expect((await read(path('net/netfilter/nf_conntrack_max'))).trim()).toBe(
+        '65536'
+      )
+      const max = path('net/netfilter/nf_conntrack_max'),
+        count = path('net/netfilter/nf_conntrack_count')
+      write(max, '131072\n')
+      run()
+      expect(Number(await read(max))).toBe(131072)
+      write(count, '20000\n')
+      run()
+      expect(Number(await read(max))).toBe(131072)
+      write(count, '100\n')
+      run()
+      run()
+      expect(Number(await read(max))).toBe(65536)
+      write(max, '140000\n')
+      run()
+      expect(Number(await read(max))).toBe(140000)
+      expect(Number(await read(path('vm/dirty_bytes')))).toBe(
+        Number(await read(path('vm/dirty_background_bytes'))) * 4
+      )
+      const conf = await read(join(dir, 'run/nix-tune.conf'))
+      expect(conf).toContain('max-jobs = ' + jobs + '\n')
+      expect(conf).toContain('cores = ' + cores + '\n')
+      write(join(dir, 'proc/meminfo'), 'MemTotal: 0 kB\n')
+      run()
+      expect(await read(join(dir, 'run/nix-tune.conf'))).toBe(conf)
+    })
+  }
+})
+
+test('replaces both peer lists and clears stale IPv6 grants', async () => {
+  const script = await read('./nix/soft/anydb/peer.sh')
+  await sandbox(async (dir) => {
+    const run = (peer) =>
+      shellRun(
+        `iptables-restore() { cat >v4; }
+         ip6tables-restore() { cat >v6; }
+         iptables() { return 0; }
+         ip6tables() { return 0; }
+         PEERS_V4=192.0.2.1
+         PEERS_V6=${peer}
+         PORTS=9000
+         ${script}`,
+        dir
+      )
+    run('2001:db8::1')
+    expect(await read(join(dir, 'v6'))).toContain('-s 2001:db8::1')
+    run('')
+    expect(await read(join(dir, 'v6'))).toBe(
+      '*filter\n:ANYDB_PEERS - [0:0]\nCOMMIT\n'
+    )
+    const v4 = await read(join(dir, 'v4'))
+    expect(v4).toContain('-s 192.0.2.1 -p tcp --dport 9000')
+    expect(v4).toContain('-s 192.0.2.1 -p udp --dport 9000')
+  })
+})
+
+test('only probes an unresolved router on the configured uplink', async () => {
+  const script = (await read('./nix/boot/neighbor.sh')).replaceAll(
+    '/sys/class/net/',
+    './'
+  )
+  for (const [mac, state, probe, issue = 'ok'] of [
+    ['02:00:00:00:00:01', 'FAILED', true],
+    ['02:00:00:00:00:01', 'INCOMPLETE', true],
+    ['02:00:00:00:00:01', 'INCOMPLETE', false, 'pending'],
+    ['02:00:00:00:00:01', 'REACHABLE', false],
+    ['02:00:00:00:00:01', 'STALE', false],
+    ['02:00:00:00:00:02', 'FAILED', false],
+    ...['missing', 'ra', 'multi', 'moved', 'learned'].map((issue) => [
+      '02:00:00:00:00:01',
+      'FAILED',
+      false,
+      issue
+    ])
+  ]) {
+    await sandbox(async (dir) => {
+      write(join(dir, 'eth0/address'), mac + '\n')
+      write(join(dir, 'calls'), '')
+      shellRun(
+        `set -e
+         GATEWAY=fe80::1
+         UPLINK_MAC=02:00:00:00:00:01
+         ROUTER_MAC=02:00:00:00:00:03
+         sleep() { :; }
+         ping() { echo ping >> calls; return 1; }
+         timeout() { shift; "$@"; }
+         issue=${issue}
+         ip() {
+           case "$2 $3" in
+             "route show")
+               if [[ $issue == multi ]]; then echo 'default via fe80::2 dev eth0 proto static'; fi
+               if [[ $issue == ra ]]; then echo 'default via fe80::1 dev eth0 proto ra'
+               elif [[ $issue == moved && -e seen ]]; then echo 'default via fe80::2 dev eth0 proto static'
+               else echo 'default via fe80::1 dev eth0 proto static'; fi ;;
+             "monitor neigh") if [[ $issue != pending ]]; then echo 'fe80::1 dev eth0 FAILED'; fi ;;
+             "-o addr") if [[ $issue != missing ]]; then echo ready; fi ;;
+             "neigh show")
+               if [[ $issue == learned && -e seen ]]; then echo 'fe80::1 lladdr 02:00:00:00:00:04 router REACHABLE'
+               else echo 'fe80::1 ${state}'; fi
+               : > seen ;;
+             *) echo "$*" >> calls; return 1 ;;
+           esac
+         }
+         ${script}`,
+        dir
+      )
+      expect((await read(join(dir, 'calls'))).trim()).toBe(
+        probe
+          ? '-6 neigh change fe80::1 dev eth0 lladdr 02:00:00:00:00:03 nud probe router'
+          : ''
+      )
+    })
+  }
+})
+
+test('keeps kernel compiler experiments out of the boot profile', async () => {
+  const boot = await read('./nix/boot/default.nix'),
+    flake = await read('./nix/flake.nix'),
+    variants = await read('./nix/kernel/variants.nix')
+  expect(boot).toContain(
+    'linuxPackagesFor (import ../kernel { inherit pkgs; })'
+  )
+  expect(boot).not.toContain('variants.nix')
+  expect(flake).toContain('guest-kernel = import ./kernel { inherit pkgs; }')
+  expect(flake).toContain('import ./kernel/variants.nix')
+  for (const name of ['tuned', 'cpu64', 'thinlto']) {
+    expect(variants).toContain('guest-kernel-' + name + ' =')
+  }
+  expect(variants).toContain('KCFLAGS=-mtune=')
+  expect(variants).not.toMatch(/-m(arch|cpu)=/)
+  expect(variants).toContain('NR_CPUS=64')
+  expect(variants).toContain('LTO_CLANG_THIN=y')
+})

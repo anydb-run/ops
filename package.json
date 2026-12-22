@@ -1,0 +1,36 @@
+{
+  "name": "@anydb/ops",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "./lib/zx.js"
+  ],
+  "scripts": {
+    "prepare": "bun ./tool/hookInstall.js",
+    "lint": "oxlint .",
+    "knip": "knip",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@1-/read": "^0.1.1",
+    "@3-/write": "^0.1.2",
+    "@alicloud/alidns20150109": "^4.6.1",
+    "@alicloud/domain20180129": "^5.1.2",
+    "@alicloud/openapi-client": "^0.4.15",
+    "@huaweicloud/huaweicloud-sdk-core": "^3.1.227",
+    "@huaweicloud/huaweicloud-sdk-dns": "^3.1.227",
+    "conf": "link:./conf",
+    "lib": "link:./lib",
+    "uuid": "11",
+    "yargs": "^18.2.1",
+    "zx": "^8.8.5"
+  },
+  "optionalDependencies": {
+    "_": "link:./cf/_"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "knip": "^6.57.0",
+    "oxlint": "^1.98.0"
+  }
+}

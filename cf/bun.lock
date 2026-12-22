@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "@anydb/cf",
+      "dependencies": {
+        "@anydb.run/pg": "link:../../anydb/npm/pg",
+      },
+    },
+  },
+  "packages": {
+    "@anydb.run/pg": ["@anydb.run/pg@link:../../anydb/npm/pg", {}],
+  }
+}

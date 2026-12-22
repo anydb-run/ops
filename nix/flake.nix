@@ -1,0 +1,92 @@
+{
+  description = "Three-layer hardware-adaptive NixOS system";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = {
+    nixpkgs,
+    disko,
+    home-manager,
+    ...
+  }: let
+    lib = nixpkgs.lib;
+    ver = builtins.fromJSON (builtins.readFile ./ver.json);
+    hostsPath = ./.gen/hosts.json;
+    sshPubPath = ./.gen/ssh.pub;
+    hosts =
+      if builtins.pathExists hostsPath
+      then builtins.fromJSON (builtins.readFile hostsPath)
+      else [];
+    sshPub =
+      if builtins.pathExists sshPubPath
+      then lib.strings.trim (builtins.readFile sshPubPath)
+      else "";
+    mkSystem = host: full:
+      lib.nixosSystem {
+        system = host.system or "x86_64-linux";
+        specialArgs = {
+          inherit nixpkgs host hosts ver sshPub;
+          isVm = builtins.elem (host.virt or "") ["qemu" "kvm" "google"];
+        };
+        modules = [
+          { networking.hostName = host.name; }
+          disko.nixosModules.disko
+          ./boot
+        ] ++ lib.optionals full [
+          { nixpkgs.config.allowUnfree = true; }
+          home-manager.nixosModules.home-manager
+          ./mod
+          ./soft
+        ];
+      };
+    linuxSystems = ["x86_64-linux" "aarch64-linux"];
+    forLinux = f: lib.genAttrs linuxSystems (system: f nixpkgs.legacyPackages.${system});
+  in {
+    lib.layout = import ./boot/layout.nix;
+
+    nixosConfigurations = builtins.listToAttrs (
+      lib.concatMap (host: [
+        {
+          name = "${host.name}-boot";
+          value = mkSystem host false;
+        }
+        {
+          name = host.name;
+          value = mkSystem host true;
+        }
+      ])
+      hosts
+    );
+
+    packages = forLinux (pkgs: (import ./kernel/variants.nix { inherit pkgs; }) // {
+      guest-kernel = import ./kernel { inherit pkgs; };
+      grub2 = pkgs.grub2;
+      static-zstd = pkgs.pkgsStatic.zstd;
+      static-busybox = pkgs.pkgsStatic.busybox;
+      img-tools = pkgs.symlinkJoin {
+        name = "nix-img-tools";
+        paths = with pkgs; [
+          btrfs-progs
+          dosfstools
+          e2fsprogs
+          gptfdisk
+          grub2
+          nixos-install-tools
+          parted
+          util-linux
+          zstd
+        ];
+      };
+    });
+  };
+}
