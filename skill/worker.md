@@ -132,7 +132,7 @@ export default {
   - `cf_zone` 按远端区域标识唯一。部署脚本从 API 获取标识，Worker 自动分配本地编号。共用区域的站点复用同一行。
   - `cf_hostname` 按主机名和区域编号唯一，记录主机名状态与下次巡检时间。`cf_cert` 独立保存证书状态及验证时间；失败重试见 `task_retry`。
   - 主机名与证书使用[独立编码](../cf/ops/src/cert/cf/code.js)。移除绑定时先删证书状态，再删绑定，最后回收无人引用的区域，重试行随同步回收。
-- 领取、到期判断和清理封装在 [cert/pg.sql](../cf/ops/src/cert/pg.sql) 的函数里（`cert_job_claim`、`cdn_claim`、`renewal_domains`、`retry_jobs`、`domain_purge`、`retire_order`、`account_get`），Worker 每步只发一条语句；一次定时任务的所有任务共用一个连接。
+- 领取、到期判断和清理封装在 [cert/pg.sql](../cf/ops/src/cert/pg.sql) 的函数里（`cert_job_claim`、`cdn_claim`、`dns_claim`、`renewal_domains`、`retry_jobs`、`domain_purge`、`retire_order`、`account_get`、`view_state`），Worker 每步只发一条语句；一次定时任务的所有任务共用一个连接。
 - [证书分发](../cf/ops/src/cert/cdn/pg.sql)
   - `cdn` 按域名编号与 `account_id` 唯一。证书更新或启用绑定时，触发器为对应的 `cdn_job` 分配新编号。
   - 上传前校验证书覆盖范围。绑定成功后进入清理阶段，清理失败时只重试清理。调度周期见[续签与清理](../cf/README.md#续签与清理)。
