@@ -240,7 +240,7 @@ test('grows LVM raw LV up to RAW_LV_SIZE without undoing manual root shrink', as
          pvs() { echo '  /dev/sda4'; }
          readlink() { echo '/dev/sda4'; }
          lsblk() {
-           if [[ $2 == -nro ]]; then echo 'sda'
+           if [[ $2 == -dnro && $3 == PKNAME ]]; then echo 'sda'
            else echo 'disk gpt'; fi
          }
          lvs() {

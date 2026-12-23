@@ -22,7 +22,7 @@ grow_gpt_part() {
   [[ -r /sys/class/block/$part_name/partition ]] || return 1
   read -r part_num < "/sys/class/block/$part_name/partition" || return 1
   [[ $part_num == 4 ]] || return 1
-  parent_name=$(lsblk -nro PKNAME "$part_dev") || return 1
+  parent_name=$(lsblk -dnro PKNAME "$part_dev") || return 1
   [[ -n $parent_name ]] || return 1
   parent_dev="/dev/$parent_name"
   [[ $(lsblk -dnro TYPE,PTTYPE "$parent_dev") == "disk gpt" ]] || return 1
