@@ -8,8 +8,27 @@
   hasV6Static = (host ? ipv6) && (host ? ipv6_gw) && host.ipv6 != "" && host.ipv6_gw != "";
   v4Prefix = toString (host.ipv4_prefix or 24);
   v6Prefix = toString (host.ipv6_prefix or 64);
-  defaultDnsV4 = ["1.1.1.1" "8.8.8.8" "1.0.0.1" "8.8.4.4"];
-  defaultDnsV6 = ["2606:4700:4700::1111" "2001:4860:4860::8888"];
+  # Alibaba, Cloudflare, Google and Tencent public DNS.
+  defaultDnsV4 = [
+    "223.5.5.5"
+    "1.1.1.1"
+    "8.8.8.8"
+    "119.29.29.29"
+    "223.6.6.6"
+    "1.0.0.1"
+    "8.8.4.4"
+    "182.254.116.116"
+  ];
+  defaultDnsV6 = [
+    "2400:3200::1"
+    "2606:4700:4700::1111"
+    "2001:4860:4860::8888"
+    "2402:4e00::"
+    "2400:3200:baba::1"
+    "2606:4700:4700::1001"
+    "2001:4860:4860::8844"
+    "2402:4e00:1::"
+  ];
   dnsV4 =
     if (host.dns_v4 or []) != []
     then host.dns_v4
@@ -19,10 +38,12 @@
     then host.dns_v6
     else defaultDnsV6;
   dnsAll = dnsV4 ++ lib.optionals hasV6Static dnsV6;
-  extraHostsLines = lib.concatMapStringsSep "\n" (
-    item:
-      lib.optionalString (item ? ipv4) "${item.ipv4} ${item.name}"
-  ) hosts;
+  extraHostsLines =
+    lib.concatMapStringsSep "\n" (
+      item:
+        lib.optionalString (item ? ipv4) "${item.ipv4} ${item.name}"
+    )
+    hosts;
 in {
   imports = [./neighbor.nix];
 
@@ -66,8 +87,10 @@ in {
         ];
       networkConfig = {
         DHCP =
-          if hasV4Static then "no"
-          else if hasV6Static then "ipv4"
+          if hasV4Static
+          then "no"
+          else if hasV6Static
+          then "ipv4"
           else "yes";
         DNS = dnsAll;
         IPv6AcceptRA = !hasV6Static;
