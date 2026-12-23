@@ -1,6 +1,4 @@
-{host, ...}: let
-  rawLv = (host.raw_lv_size or "") != "";
-in {
+{rawLv, ...}: {
   boot.kernel.sysctl = {
     "kernel.io_uring_disabled" = 0;
     "vm.max_map_count" = 1048576;

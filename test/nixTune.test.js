@@ -24,8 +24,10 @@ test('sizes socket ceilings and builds without changing TCP defaults', async () 
     .replaceAll('/run/', './run/')
   for (const [ram, cpu, ceiling, jobs, cores] of [
     [1024, 0, 8, 1, 1],
-    [4096, 8, 16, 2, 2],
-    [32768, 96, 64, 16, 2]
+    [4096, 8, 16, 1, 4],
+    [8192, 6, 32, 1, 6],
+    [24576, 8, 64, 1, 8],
+    [32768, 96, 64, 2, 16]
   ]) {
     await sandbox(async (dir) => {
       const path = (name) => join(dir, 'proc/sys', name),

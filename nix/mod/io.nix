@@ -1,11 +1,9 @@
 {
-  host,
   isVm,
+  rawLv,
   lib,
   ...
-}: let
-  rawLv = (host.raw_lv_size or "") != "";
-in {
+}: {
   services.udev.extraRules =
     lib.optionalString isVm ''
       # Virtualized disks on KVM (including ARM64 virtio disks marked ROTA=1)

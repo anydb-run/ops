@@ -318,7 +318,10 @@ describe('host tree and nix config helpers', () => {
     const rust_srv_nix = await read(join(DIR_NIX, 'soft/anydb/service.nix')),
       anydb_base_nix = await read(join(DIR_NIX, 'soft/anydb/default.nix')),
       compact_nix = await read(join(DIR_NIX, 'soft/anydb/compact.nix')),
-      srv_nix = await read(join(DIR_NIX, 'soft/anydb/srv.nix'))
+      srv_nix = await read(join(DIR_NIX, 'soft/anydb/srv.nix')),
+      dns_nix = await read(join(DIR_NIX, 'soft/anydb/dns.nix')),
+      mail_nix = await read(join(DIR_NIX, 'soft/anydb/mail.nix')),
+      flake_nix = await read(join(DIR_NIX, 'flake.nix'))
     expect(rust_srv_nix).toContain('Type = "notify";')
     expect(rust_srv_nix).toContain('ExecReload =')
     expect(rust_srv_nix).toContain('LimitMEMLOCK = "infinity";')
@@ -327,6 +330,9 @@ describe('host tree and nix config helpers', () => {
     expect(compact_nix).not.toContain('easytier')
     expect(srv_nix).toContain('./service.nix')
     expect(srv_nix).not.toContain('easytier')
+    expect(dns_nix).toContain('./service.nix')
+    expect(mail_nix).toContain('./service.nix')
+    expect(flake_nix).toContain('rawLv = (host.raw_lv_size or "") != "";')
 
     const gen_li = await nixGen(),
       hosts_json = JSON.parse(await read(gen_li[GEN_HOSTS]))

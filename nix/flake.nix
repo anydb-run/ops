@@ -37,6 +37,7 @@
         specialArgs = {
           inherit nixpkgs host hosts ver sshPub;
           isVm = builtins.elem (host.virt or "") ["qemu" "kvm" "google"];
+          rawLv = (host.raw_lv_size or "") != "";
         };
         modules = [
           { networking.hostName = host.name; }

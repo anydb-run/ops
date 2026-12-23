@@ -38,9 +38,9 @@ nix_config() {
   disk=$(df -BM --output=size /nix | tail -1) || return 0
   [[ $disk =~ ^[[:space:]]*([1-9][0-9]{0,13})M$ ]] || return 0
   min=$(clamp $(( BASH_REMATCH[1] / 20 )) 1 10240)
-  # Bound parallelism inside each build as well as concurrent derivations.
+  # Prioritize per-derivation cores for heavy builds (kernel, Rust) while keeping jobs * cores <= budget.
   budget=$(clamp $(( mem_mb / 1024 )) 1 "$cpus")
-  jobs=$(clamp $(( mem_mb / 2048 )) 1 "$budget")
+  jobs=$(clamp $(( budget / 12 )) 1 4)
   cores=$(( budget / jobs ))
   tmp=$(mktemp /run/nix-tune.XXXXXXXX) || return 0
   if ! cat > "$tmp" <<EOF_NIX

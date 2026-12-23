@@ -2,10 +2,9 @@
   lib,
   pkgs,
   host,
+  rawLv,
   ...
 }: let
-  rawLvSize = host.raw_lv_size or "";
-  rawLv = rawLvSize != "";
   layout = (import ./layout.nix) rawLv;
   noCow = map (vol: vol.mountpoint) (lib.filter (vol: vol.noCow) layout);
   subvolumes = lib.listToAttrs (map (vol:
