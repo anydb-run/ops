@@ -30,6 +30,11 @@ in {
     "/var/log/btmp" = loginRotation;
   };
 
+  systemd.tmpfiles.rules = [
+    "h /var/log/journal - - - - +C"
+    "h /var/log/journal/%m - - - - +C"
+  ];
+
   systemd.services.journal-archive = {
     description = "Archive completed UTC hours of the system journal";
     after = ["systemd-journal-flush.service" "time-sync.target"];

@@ -218,6 +218,9 @@ export const IMG_ZST = 0,
         await run`mount -o ${opts} ${btrfs_dev} ${target}`
         if (noCow) await run`chattr +C ${target}`
       }
+      const journal_dir = join(mnt, 'var/log/journal')
+      await mkdir(journal_dir, { recursive: true })
+      await run`chattr +C ${journal_dir}`
 
       await mkdir(join(mnt, 'boot'), { recursive: true })
       await run`mount ${p3} ${join(mnt, 'boot')}`
