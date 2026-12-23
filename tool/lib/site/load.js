@@ -93,6 +93,7 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
             asset &&
               line === LINE_CN &&
               (cname === null ||
+                cname === true ||
                 (typeof cname === 'string' &&
                   DOMAIN.test(cname) &&
                   cname !== asset_host)),
@@ -167,6 +168,7 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
 
 export default async () => {
   const sites = [],
+    hosts = new Set(),
     names = new Set()
   for (const file of siteFiles(ROOT + '/site')) {
     const domain = file.slice(0, -3),
@@ -177,6 +179,8 @@ export default async () => {
       } = await configLoad('site/' + file),
       site = siteConfig(domain, config, legacy, flat),
       [, , esa] = site
+    check(!hosts.has(site[0]), 'Duplicate site hostname')
+    hosts.add(site[0])
     if (esa) {
       const key = esa + '/' + routineName(domain)
       check(!names.has(key), 'Conflicting ESA routine names')

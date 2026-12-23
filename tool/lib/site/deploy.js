@@ -17,7 +17,9 @@ export const lineRecords = (lines, records, entry) => {
           : kind === EDGE_CF_SAAS
             ? entry
             : undefined
-    return target ? [[name, 'CNAME', target, line]] : []
+    return typeof target === 'string' && target
+      ? [[name, 'CNAME', target, line]]
+      : []
   })
 }
 
@@ -31,15 +33,24 @@ export const cnameFilter = (domain, flat, desired) =>
     return false
   })
 
-export default async (site_li, selected, apply, esa_only) => {
+export default async (site_li, selected, apply, esa_only, wait) => {
   const [domain, dns, esa, cf, lines, source, , flat = [], zone = domain] =
-      selected,
-    ctx = cf && !esa_only ? await cloudOpen(cf) : null,
+    selected
+  if (
+    cf &&
+    !esa_only &&
+    site_li.some(
+      ([, , , file, , spec]) =>
+        file === cf && new URL(spec[1]).origin !== new URL(source[1]).origin
+    )
+  )
+    throw Error('Use one B2 region per Cloudflare zone')
+  const ctx = cf && !esa_only ? await cloudOpen(cf) : null,
     activate = ctx && (await hostnamePlan(ctx, domain))
   if (ctx && !activate) return
 
   const [storage, { default: dns_cred }] = await Promise.all([
-      b2(source),
+      b2(source, apply),
       configLoad(dns)
     ]),
     req = await dnsOpen(zone, dns_cred),
@@ -66,24 +77,36 @@ export default async (site_li, selected, apply, esa_only) => {
   }
   let entry, pending
   if (ctx) {
-    const group = []
-    for (const [name, , , file, , spec] of site_li)
-      if (file === cf)
-        group.push([name, name === domain ? storage : await b2(spec)])
-    await edge(ctx, group, apply)
+    // Phase updates are additive. Do not initialize or rewrite sibling hosts.
+    await edge(ctx, [[domain, storage]], apply)
     ;[entry, pending] = await activate(apply)
   }
   const active_lines = lines.filter(([, , kind, cname]) => {
       if (esa_only) return kind === EDGE_ESA
-      return kind !== EDGE_ONE || cname !== null
+      return kind !== EDGE_ONE || typeof cname === 'string'
     }),
     desired = lineRecords(active_lines, records, entry),
     cname = cnameFilter(domain, flat, desired)
   if (cname.length) await dnsSync(req, cname, apply)
-  if (apply && pending) await hostnameCheck(ctx[0], pending)
+  if (apply && pending) await hostnameCheck(ctx[0], pending, wait)
   if (desired.length !== active_lines.length) {
     console.log('Pending targets left unchanged')
     if (apply) throw new Error('Some DNS targets are pending')
+  }
+  for (const [name, line, kind, auto, file] of lines) {
+    if (esa_only || kind !== EDGE_ONE || auto !== true) continue
+    const { default: edgeOne } = await import('./edgeOne.js'),
+      target = await edgeOne(file, zone, name, source[1], apply, req, wait)
+    if (target) await dnsSync(req, [[name, 'CNAME', target, line]], apply)
+    else {
+      await dnsLineEmpty(req, name, line)
+      if (apply) {
+        console.warn(
+          'Default route active. Mainland route pending, rerun after verification.'
+        )
+        return false
+      }
+    }
   }
   return true
 }

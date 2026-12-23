@@ -5,11 +5,16 @@ import load from './load.js'
 export default async (esa_only = false) => {
   const {
     positionals: args,
-    values: { apply }
+    values: { apply, wait }
   } = parseArgs({
-    options: { apply: { type: 'boolean', default: false } },
+    options: {
+      apply: { type: 'boolean', default: false },
+      wait: { type: 'boolean', default: false }
+    },
     allowPositionals: true
   })
+  if (wait && (!apply || esa_only))
+    throw Error('Use --wait with a site and --apply')
   if (args.length > 1 || (!args.length && apply))
     throw new Error('Expected a site domain with --apply')
   const sites = await load(),
@@ -20,7 +25,10 @@ export default async (esa_only = false) => {
   if (!selected.length) throw new Error('No matching site')
   for (const site of selected) {
     try {
-      if (!(await deploy(sites, site, apply, esa_only))) return
+      if (!(await deploy(sites, site, apply, esa_only, wait))) {
+        if (apply) process.exitCode = 2
+        return
+      }
       console.log(apply ? 'Site deployment complete' : 'Site preview complete')
     } catch (err) {
       console.error(

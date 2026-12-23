@@ -59,12 +59,13 @@ export const hostnamePlan = async ([zone, name, entry], domain) => {
       return [entry, row.id]
     }
   },
-  hostnameCheck = async (zone, id) => {
+  hostnameCheck = async (zone, id, wait) => {
     const path = PATH + '/' + id,
       read = () => zone(path)
     await until(
       read,
       hostnameReady,
-      'Cloudflare certificate pending; rerun to verify'
+      'Cloudflare certificate pending; rerun to verify',
+      wait
     )
   }

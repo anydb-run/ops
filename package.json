@@ -22,6 +22,7 @@
     "@huaweicloud/huaweicloud-sdk-dns": "^3.1.227",
     "conf": "link:./conf",
     "lib": "link:./lib",
+    "tencentcloud-sdk-nodejs-teo": "4.1.367",
     "uuid": "11",
     "yargs": "^18.2.1",
     "zx": "^8.8.5"

@@ -52,6 +52,9 @@ export default async ([zone, , entry, smart], site_li, apply) => {
       row.comment !== 'ops-static')
   )
     throw new Error('Cloudflare entry is already in use')
+  // The entry is shared by every hostname in the zone.
+  if (row && row.content !== origin)
+    throw Error('Preserving shared Cloudflare origin')
   const groups = new Map(),
     plans = []
   for (const [domain, storage] of site_li) {
@@ -64,19 +67,15 @@ export default async ([zone, , entry, smart], site_li, apply) => {
     plans.push(await phasePlan(zone, phase, rules))
   await zoneSettingsSync(zone, apply, smart)
   if (apply) for (const write of plans) if (write) await write()
-  if (row?.content === origin) return
+  if (row) return
   console.log('Cloudflare sync proxied CNAME')
   if (apply)
-    await zone(
-      'dns_records' + (row ? '/' + row.id : ''),
-      row ? 'PUT' : 'POST',
-      {
-        type: 'CNAME',
-        name: entry,
-        content: origin,
-        proxied: true,
-        ttl: 1,
-        comment: 'ops-static'
-      }
-    )
+    await zone('dns_records', 'POST', {
+      type: 'CNAME',
+      name: entry,
+      content: origin,
+      proxied: true,
+      ttl: 1,
+      comment: 'ops-static'
+    })
 }
