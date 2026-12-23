@@ -61,7 +61,9 @@ rmdir "$nix_mnt"
 # Reclaim empty and sparse Btrfs block groups and trim free blocks.
 btrfs balance start -dusage=0,limit=20 -musage=0,limit=20 / || true
 btrfs balance start -dusage=20,limit=10 / || true
-fstrim -v / /boot || true
+for mp in / /boot; do
+  fstrim -v "$mp" || true
+done
 
 touch /var/lib/disk-compact.done
 
