@@ -195,9 +195,18 @@ export const IMG_ZST = 0,
         await run`pvcreate --config ${lvm_cfg} -ff -y ${p4}`
         await run`vgcreate --config ${lvm_cfg} -s 16M ${vg_tmp} ${p4}`
         vg_created = true
-        await run`lvcreate --config ${lvm_cfg} -L 16M -r 0 -n anydb_raw ${vg_tmp}`
+        // Create root before anydb_raw so the raw LV sits at the tail and grows as a single contiguous segment.
+        const vg_pe = Number(
+          (
+            await run`vgs --config ${lvm_cfg} --noheadings -o vg_extent_count ${vg_tmp}`
+          ).stdout.trim()
+        )
+        if (!Number.isInteger(vg_pe) || vg_pe < 2) {
+          throw new Error('Unexpected LVM extent count ' + vg_pe)
+        }
+        await run`lvcreate --config ${lvm_cfg} -l ${String(vg_pe - 1)} -n root ${vg_tmp}`
+        await run`lvcreate --config ${lvm_cfg} -l 100%FREE -r 0 -n anydb_raw ${vg_tmp}`
         await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/anydb_raw'} bs=4096 count=64 conv=fsync`
-        await run`lvcreate --config ${lvm_cfg} -l 100%FREE -n root ${vg_tmp}`
       }
 
       await run`mkfs.vfat -F 32 -n ESP ${p2}`

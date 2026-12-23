@@ -15,7 +15,7 @@ in {
   ];
   systemd.services.${name} = {
     description = "AnyDB ${role}";
-    after = ["network-online.target" "anydb-peers-fw.service"];
+    after = ["network-online.target" "anydb-peers-fw.service" "sys-tune.service"];
     wants = ["network-online.target" "anydb-peers-fw.service"];
     wantedBy = ["multi-user.target"];
     unitConfig = {

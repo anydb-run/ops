@@ -271,10 +271,25 @@ test('grows LVM raw LV up to RAW_LV_SIZE without undoing manual root shrink', as
   })
 })
 
-test('writes add_random before read_ahead_kb for the raw AnyDB LV', async () => {
+test('writes queue-limit attrs before read_ahead_kb for KVM disks and raw AnyDB LV', async () => {
   const io = await read('./nix/mod/io.nix'),
     tune = await read('./nix/mod/tune.sh'),
     build = await read('./nix/lib/build.js')
+  const kvmRule = io
+    .split('\n')
+    .find((line) => line.includes('ATTR{removable}=="0"'))
+  expect(kvmRule).toBeTruthy()
+  const kvmRaIdx = kvmRule.indexOf('ATTR{queue/read_ahead_kb}="128"')
+  expect(kvmRaIdx).toBeGreaterThan(-1)
+  for (const attr of [
+    'ATTR{queue/rotational}="0"',
+    'ATTR{queue/add_random}="0"',
+    'ATTR{queue/rq_affinity}="2"'
+  ]) {
+    const idx = kvmRule.indexOf(attr)
+    expect(idx).toBeGreaterThan(-1)
+    expect(idx).toBeLessThan(kvmRaIdx)
+  }
   const ioRule = io.split('\n').find((line) => line.includes('anydb_raw'))
   expect(ioRule).toBeTruthy()
   expect(ioRule.indexOf('ATTR{queue/add_random}="0"')).toBeGreaterThan(-1)
@@ -286,5 +301,5 @@ test('writes add_random before read_ahead_kb for the raw AnyDB LV', async () => 
   expect(rawFn.indexOf('"$q/read_ahead_kb"')).toBeGreaterThan(
     rawFn.indexOf('"$q/add_random"')
   )
-  expect(build).toContain('-L 16M -r 0 -n anydb_raw')
+  expect(build).toContain('-l 100%FREE -r 0 -n anydb_raw')
 })

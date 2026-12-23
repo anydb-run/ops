@@ -186,6 +186,8 @@ describe('host tree and nix config helpers', () => {
 
     const disk_nix = await read(join(DIR_NIX, 'boot/disk.nix')),
       boot_nix = await read(join(DIR_NIX, 'boot/default.nix')),
+      layout_nix = await read(join(DIR_NIX, 'boot/layout.nix')),
+      kernel_nix = await read(join(DIR_NIX, 'kernel/default.nix')),
       mod_default_nix = await read(join(DIR_NIX, 'mod/default.nix')),
       vm_nix = await read(join(DIR_NIX, 'mod/vm.nix')),
       io_nix = await read(join(DIR_NIX, 'mod/io.nix')),
@@ -201,17 +203,32 @@ describe('host tree and nix config helpers', () => {
     expect(disk_nix).toContain('devices = lib.mkForce ["nodev"];')
     expect(disk_nix).toContain('boot.initrd = lib.mkIf rawLv')
     expect(disk_nix).toContain('services.lvm.enable = lib.mkIf rawLv true;')
+    expect(disk_nix).toContain('devices/issue_discards = 1')
     expect(disk_nix).not.toContain('} // lib.optionalAttrs rawLv')
     expect(disk_nix).not.toContain('options = lib.mkForce')
     expect(disk_nix).toContain('inherit (vol) neededForBoot;')
     expect(disk_nix).not.toContain('"commit=60"')
     expect(disk_nix).not.toContain('chattr +C /mnt/db /tmp /var/lib')
+    expect(layout_nix).toContain('"ssd"')
+    for (const flag of [
+      'IO_URING',
+      'BLK_DEV_DM',
+      'DM_MIRROR',
+      'BPF_JIT',
+      'BPF_JIT_ALWAYS_ON',
+      'XDP_SOCKETS',
+      'CRC32_ARCH'
+    ]) {
+      expect(kernel_nix).toContain(flag)
+    }
     expect(mod_default_nix).toContain('./vm.nix')
     expect(mod_default_nix).toContain('./io.nix')
     expect(vm_nix).toContain('"kernel.io_uring_disabled" = 0;')
     expect(vm_nix).toContain('if rawLv then 10 else 60')
     expect(io_nix).toContain('SYMLINK+="anydb/raw"')
     expect(io_nix).toContain('ATTR{queue/scheduler}="none"')
+    expect(io_nix).toContain('ATTR{queue/rotational}="0"')
+    expect(io_nix).toContain('ATTR{queue/rq_affinity}="2"')
     expect(net_tune_nix).toContain('"net.ipv4.tcp_ecn" = 2;')
     expect(net_tune_nix).toContain('"net.core.netdev_max_backlog" = 16384;')
     expect(net_tune_nix).not.toContain('tcp_migrate_req')

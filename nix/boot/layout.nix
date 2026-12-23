@@ -1,5 +1,5 @@
 rawLv: let
-  base = ["noatime" "space_cache=v2" "discard=async" "compress=zstd:1"];
+  base = ["noatime" "ssd" "space_cache=v2" "discard=async" "compress=zstd:1"];
   secure = ["nodev" "nosuid"];
   volume = name: mountpoint: extra: {
     inherit name mountpoint;

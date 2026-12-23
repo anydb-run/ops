@@ -37,8 +37,9 @@ in {
     };
   };
 
-  # Declarative GPT layout reference only; fileSystems below own all mounts by LABEL
-  # so NixOS preserves x-initrd.mount on neededForBoot subvolumes across any disk name.
+  # Declarative non-LVM GPT layout reference only (raw_lv_size hosts provision
+  # LVM2 vg0 in lib/build.js); fileSystems below own all mounts by LABEL so
+  # NixOS preserves x-initrd.mount on neededForBoot subvolumes across any disk name.
   disko.enableConfig = false;
   disko.devices.disk.main = {
     type = "disk";
@@ -100,6 +101,9 @@ in {
   };
 
   services.lvm.enable = lib.mkIf rawLv true;
+  environment.etc."lvm/lvm.conf".text = lib.mkIf rawLv (lib.mkAfter ''
+    devices/issue_discards = 1
+  '');
   boot.initrd = lib.mkIf rawLv {
     services.lvm.enable = true;
     kernelModules = ["dm_mod"];
