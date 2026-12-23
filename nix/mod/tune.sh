@@ -112,8 +112,9 @@ raw_lv_tune() {
   dm=$(basename "$real")
   q=/sys/block/$dm/queue
   [[ -d $q ]] || return 0
-  printf '0\n' > "$q/read_ahead_kb" 2>/dev/null || true
+  # Write add_random before read_ahead_kb; committing queue limits on Linux 6.12+ resets bdi read-ahead.
   printf '0\n' > "$q/add_random" 2>/dev/null || true
+  printf '0\n' > "$q/read_ahead_kb" 2>/dev/null || true
 }
 
 # Socket limits are ceilings. Keep the kernel's page-size-aware pressure

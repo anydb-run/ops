@@ -14,6 +14,7 @@ in {
     ''
     + lib.optionalString rawLv ''
       # Expose a stable zero-config symlink for AnyDB RawBlockVol auto-discovery.
-      ACTION=="add|change", KERNEL=="dm-*", ENV{DM_VG_NAME}=="vg0", ENV{DM_LV_NAME}=="anydb_raw", SYMLINK+="anydb/raw", OWNER="anydb", GROUP="anydb", MODE="0660", ATTR{queue/read_ahead_kb}="0", ATTR{queue/add_random}="0"
+      # Write add_random before read_ahead_kb because committing queue limits on Linux 6.12+ resets bdi read-ahead.
+      ACTION=="add|change", KERNEL=="dm-*", ENV{DM_VG_NAME}=="vg0", ENV{DM_LV_NAME}=="anydb_raw", SYMLINK+="anydb/raw", OWNER="anydb", GROUP="anydb", MODE="0660", ATTR{queue/add_random}="0", ATTR{queue/read_ahead_kb}="0"
     '';
 }

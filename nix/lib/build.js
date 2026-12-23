@@ -195,7 +195,7 @@ export const IMG_ZST = 0,
         await run`pvcreate --config ${lvm_cfg} -ff -y ${p4}`
         await run`vgcreate --config ${lvm_cfg} -s 16M ${vg_tmp} ${p4}`
         vg_created = true
-        await run`lvcreate --config ${lvm_cfg} -L 16M -n anydb_raw ${vg_tmp}`
+        await run`lvcreate --config ${lvm_cfg} -L 16M -r 0 -n anydb_raw ${vg_tmp}`
         await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/anydb_raw'} bs=4096 count=64 conv=fsync`
         await run`lvcreate --config ${lvm_cfg} -l 100%FREE -n root ${vg_tmp}`
       }

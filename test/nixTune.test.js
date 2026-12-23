@@ -270,3 +270,21 @@ test('grows LVM raw LV up to RAW_LV_SIZE without undoing manual root shrink', as
     expect(calls).toContain('btrfs filesystem resize max /')
   })
 })
+
+test('writes add_random before read_ahead_kb for the raw AnyDB LV', async () => {
+  const io = await read('./nix/mod/io.nix'),
+    tune = await read('./nix/mod/tune.sh'),
+    build = await read('./nix/lib/build.js')
+  const ioRule = io.split('\n').find((line) => line.includes('anydb_raw'))
+  expect(ioRule).toBeTruthy()
+  expect(ioRule.indexOf('ATTR{queue/add_random}="0"')).toBeGreaterThan(-1)
+  expect(ioRule.indexOf('ATTR{queue/read_ahead_kb}="0"')).toBeGreaterThan(
+    ioRule.indexOf('ATTR{queue/add_random}="0"')
+  )
+  const rawFn = tune.slice(tune.indexOf('raw_lv_tune()'))
+  expect(rawFn.indexOf('"$q/add_random"')).toBeGreaterThan(-1)
+  expect(rawFn.indexOf('"$q/read_ahead_kb"')).toBeGreaterThan(
+    rawFn.indexOf('"$q/add_random"')
+  )
+  expect(build).toContain('-L 16M -r 0 -n anydb_raw')
+})
