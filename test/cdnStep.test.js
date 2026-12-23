@@ -18,7 +18,7 @@ test('adding and removing bindings creates and retires only their jobs', async (
   await cdnCronTick(sql, domains, 1)
   expect(await cdnWorkDue(sql, 1)).toBe(false)
   await cdnCronTick(sql, domains, 2)
-  expect(calls).toEqual([1, 2])
+  expect(calls).toEqual([1])
   expect(await q('SELECT 1 FROM cert.cdn_job')).toEqual([])
   await sync(undefined, undefined, provider, [1, 2])
   expect(await q('SELECT 1 FROM cert.cdn_job')).toEqual([[1]])
@@ -37,32 +37,30 @@ test('a newer certificate survives stale success and failure in the same minute'
     await issue()
     const [[id]] = await q('SELECT id FROM cert.cdn_job')
     await cdnCronTick(sql, domains, 1)
-    expect(
-      await q('SELECT state FROM cert.cdn_job WHERE id<>$1', [id])
-    ).toEqual([[1]])
+    expect(await q('SELECT 1 FROM cert.cdn_job WHERE id<>$1', [id])).toEqual([
+      [1]
+    ])
     expect(await q('SELECT 1 FROM cert.task_retry')).toEqual([])
   }
 })
 
-test('a failed cleanup retries without rebinding, then retires for a day', async () => {
+test('upload failures retry without scheduling a cleanup phase', async () => {
   let binds = 0
   const domains = await sync(undefined, undefined, () => [
-    () => ++binds,
     () => {
-      throw Error()
+      if (++binds <= 6) throw Error()
     }
   ])
   await issue()
-  for (const min of [1, 2, 7, 17, 37, 77, 137])
+  for (const min of [1, 6, 16, 36, 76, 136])
     await cdnCronTick(sql, domains, min)
-  expect(binds).toBe(1)
+  expect(binds).toBe(6)
   expect(await q('SELECT 1 FROM cert.cdn_job')).toEqual([])
-  expect(await q('SELECT reconcile_ts FROM cert.cdn')).toEqual([[1577]])
-  expect(await cdnWorkDue(sql, 137 + 1440)).toBe(true)
-  // The scheduled reconcile is consumed once, then the row is idle again.
-  await cdnCronTick(sql, domains, 137 + 1440)
+  expect(await q('SELECT reconcile_ts FROM cert.cdn')).toEqual([[1576]])
+  expect(await cdnWorkDue(sql, 1576)).toBe(true)
+  await cdnCronTick(sql, domains, 1576)
   expect(await q('SELECT reconcile_ts FROM cert.cdn')).toEqual([[0]])
-  expect(await cdnWorkDue(sql, 137 + 1440)).toBe(false)
+  expect(await cdnWorkDue(sql, 1577)).toBe(false)
 })
 
 test('a binding waits until its domain has a certificate', async () => {

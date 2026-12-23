@@ -12,24 +12,15 @@ export const cleanupConfig = async (sites, read = configLoad) => {
     for (const [domain, , kind, auto, file] of lines) {
       if (kind !== EDGE_ONE || auto !== true) continue
       if (!accounts.has(file)) {
-        const { default: credential, ACCOUNT } = await read(file)
-        if (
-          !ACCOUNT ||
-          !Array.isArray(credential) ||
-          !credential[0] ||
-          !credential[1]
-        )
+        const { default: credential } = await read(file)
+        if (!Array.isArray(credential) || !credential[0] || !credential[1])
           throw Error('Invalid EdgeOne cleanup account')
-        accounts.set(file, [accounts.size, ACCOUNT, credential])
+        accounts.set(file, [accounts.size, credential])
       }
-      const [index, account] = accounts.get(file),
-        key = await sha256Hex(
-          JSON.stringify(['tencent', account, zone, domain])
-        )
-      scopes.push([key, index, zone, domain])
+      scopes.push([accounts.get(file)[0], zone, domain])
     }
   }
-  return [[...accounts.values()].map(([, , credential]) => credential), scopes]
+  return [[...accounts.values()].map(([, credential]) => credential), scopes]
 }
 
 export default async (token, account, worker, refresh) => {

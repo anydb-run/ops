@@ -241,13 +241,29 @@ BEGIN
     RETURNING j.id,j.domain_id,j.state,j.expire_ts;
 END $$ LANGUAGE plpgsql;
 
+-- Retire cleanup-only jobs without dropping an upload or its retry history.
+DO $$
+BEGIN
+  DROP FUNCTION IF EXISTS cert.edge_claim(integer,jsonb);
+  DROP FUNCTION IF EXISTS cert.esa_enqueue();
+  DROP TABLE IF EXISTS cert.edge_cleanup;
+  IF EXISTS (SELECT FROM information_schema.columns
+    WHERE table_schema='cert' AND table_name='cdn_job' AND column_name='state') THEN
+    DROP FUNCTION IF EXISTS cert.cdn_claim(integer,integer,integer);
+    DELETE FROM cert.task_retry r USING cert.cdn_job j,cert.task_type t
+      WHERE j.state=2 AND r.subject_id=j.cdn_id AND r.task_type_id=t.id AND t.name='cdn_sync';
+    DELETE FROM cert.cdn_job WHERE state=2;
+    ALTER TABLE cert.cdn_job DROP COLUMN state;
+  END IF;
+END $$;
+
 -- Distribution: wake reconciled bindings, then claim due jobs with their material.
 CREATE OR REPLACE FUNCTION cert.cdn_claim(
   p_min integer,
   p_lease integer,
   p_limit integer
 )
-RETURNS TABLE(job_id bigint, job_cdn bigint, job_state smallint, job_crt text, job_key text) AS $$
+RETURNS TABLE(job_id bigint, job_cdn bigint, job_crt text, job_key text) AS $$
 BEGIN
   WITH due AS (
     UPDATE cert.cdn SET reconcile_ts=0
@@ -261,9 +277,7 @@ BEGIN
     UPDATE cert.cdn_job j SET next_ts=p_lease
     FROM due,cert.cdn b LEFT JOIN cert.cert c ON c.domain_id=b.domain_id
     WHERE j.id=due.id AND j.cdn_id=b.id
-    RETURNING j.id,j.cdn_id,j.state,
-      CASE WHEN j.state=1 THEN c.crt END,
-      CASE WHEN j.state=1 THEN c.key END;
+    RETURNING j.id,j.cdn_id,c.crt,c.key;
 END $$ LANGUAGE plpgsql;
 
 -- One call per DNS tick: recover obligations, then claim a slot for publishing
@@ -358,7 +372,6 @@ BEGIN
         'cloud', bcl.name,
         'service', bsv.name,
         'user', bus.name,
-        'state', cj.state,
         'next_ts', cj.next_ts,
         'retry', coalesce(ct.attempt,0),
         'err', coalesce(ct.err,0)) ORDER BY b.id)

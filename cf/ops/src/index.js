@@ -9,6 +9,12 @@ export default {
     return await fetch(request, env, ctx)
   },
   scheduled: (controller, env, ctx) => {
+    if (Math.floor(controller.scheduledTime / 60000) % 1440 === 17)
+      ctx.waitUntil(
+        import('./cert/cdn/cleanup.js').then(({ sweep }) =>
+          sweep(controller.scheduledTime, env.CERT_CLEAN)
+        )
+      )
     ctx.waitUntil(runScheduled(controller, env, ctx))
   }
 }

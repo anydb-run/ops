@@ -44,7 +44,6 @@ export default () =>
               ? null
               : {
                   id: cdn.job_id,
-                  state: cdn.state,
                   next_ts: cdn.next_ts,
                   retry: cdn.retry,
                   err: cdn.err

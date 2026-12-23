@@ -100,7 +100,7 @@ describe('workerBundle', () => {
       expect(res[BUNDLE_BYTES]).toBeLessThan(85 * 1024)
       // Account for the lazy certificate inventory and cleanup chunks separately.
       const cleanup =
-        /DeleteCertificate|ListCertificates|ListUserCertificateOrder|cert\.edge_claim|Incomplete certificate list/
+        /DeleteCertificate|ListCertificates|ListUserCertificateOrder|Certificate cleanup request failed|Incomplete certificate list/
       expect(entry_code).not.toMatch(cleanup)
       let cleanup_bytes = 0
       for (const rel of file_li) {
