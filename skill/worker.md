@@ -1,55 +1,61 @@
 # Cloudflare Worker 发布与开发规范
 
-## 目录职责
+在仓库根目录用 Bun 创建、初始化和发布 Worker。开发时按业务模块组织代码，尽可能把数据处理逻辑封装到 PostgreSQL 函数中，减少 Worker 发往数据库的请求次数和网络往返开销。
 
-- `cf/package.json` 声明各 Worker 共用的依赖。打包时按引用加载，例如数据库驱动 `@anydb.run/pg`。
-- `cf/_/` 存放 Cloudflare 专用的公共模块。`_` 和 `node_modules` 是保留目录，不能作为 Worker 创建或部署。
+## 常用命令
+
+- 创建 Worker 用 `./cf/new.js <path> [--cron "<expr>"] [--pg <db_conf>]`。
+- 单独初始化数据库用 `./cf/sqlInit.js <path> [--ssh <host>] [--binding <name>]`。
+- 发布用 `./cf/deploy.js <path> [--sql] [--ssh <host>]`。首次发布运维 Worker 可运行 `./cf/deploy.js ops --sql`。
+- 删除已发布的 Worker 用 `./cf/rm.js <path>`。
+- 本机无法直连数据库时，用 `--ssh <host>` 或 `OPS_SQL_SSH=<host>` 指定装有 Bun 的远端主机。连接串和 SQL 通过标准输入传递，避免出现在命令行参数中。
+
+## 目录与引用
+
+- `cf/package.json` 声明各 Worker 共用的依赖，如数据库驱动 `@anydb.run/pg`。打包时按引用加载。
+- `cf/_/` 存放 Cloudflare 公共模块。`_` 和 `node_modules` 为保留目录，不能作为 Worker 创建或部署。
   - `lib/` 提供接口调用、数据库连接、打包、发布和网络探测。
-  - `db/` 提供共享的数据库绑定，例如 `db/pg/OPS.js`。
+  - `db/` 存放共享的数据库绑定，如 `db/pg/OPS.js`。
   - `tmpl/` 存放新建 Worker 的模板。
-- `cf/ops/src/` 按业务划分目录，模块代码和对应的 `pg.sql` 放在一起。
-  - `index.js` 按事件加载请求处理或定时任务。
-  - `monitor/` 负责节点探测。访问 `/monitor` 查看明细。
-  - `cert/` 负责签发和 DNS 清理，`cert/cdn/` 负责分发，`cert/cf/` 管理托管证书的绑定和状态编码。访问 `/cert` 查看状态。
-  - `/` 展示监控和证书汇总。
-- 仓库根目录的 `lib/` 存放跨运行环境复用的函数。
+- `cf/<path>/src/` 按业务划分目录。以运维 Worker 的 `cf/ops/src/` 为例，`index.js` 按事件加载请求处理模块或定时任务。
+  - `monitor/` 负责节点探测，`/monitor` 展示明细。
+  - `cert/` 负责签发和 DNS 清理，`cert/cdn/` 负责分发，`cert/cf/` 管理托管证书的绑定和状态编码。`/cert` 展示证书状态。
+  - `/` 汇总监控和证书状态。
+- 根目录的 `package.json` 用 `link:` 声明本地别名。修改源码后无需重新安装。跨目录引用使用以下别名，同一模块内使用 `./` 或 `../`。
+  - `lib/...` 指向 `./lib/`，存放跨运行环境复用的函数。
+  - `conf/...` 指向 `./conf/`，存放配置。
+  - `_/...` 指向 `./cf/_/`。
 
-## 配置与本地软链约定
+## 按需加载
 
-- 根目录通过 `package.json` 的 `link:` 依赖设置本地别名，修改源码后无需重新安装。
-  - `lib` → `./lib`（通用平台无关库）
-  - `conf` → `./conf`（配置）
-  - `_` → `./cf/_`（CF 专用库 `_/lib/*` 与共享绑定 `_/db/*`）
-  - 跨公共根目录引用统一使用 `lib/...`、`conf/...`、`_/...`。同模块内部相邻文件继续保持 `./` 或 `../` 相对路径。
-- 阿里云账号放在 `conf/cloud/aliyun/<account>/_.js`，华为云账号放在 `conf/cloud/huawei/<region>/<account>.js`。账号文件只导出凭据 `[AK, SK]`，不写平台或账号编号：平台由 provider 模块的 `PLATFORM` 常量声明，本地编号由数据库 `cert.account` 分配。
-- 发布运维 Worker 前，从 `conf/site/<域名>.js` 自动生成 `conf/cert/DOMAIN.js`。绑定格式为 `[[domain, dnsFn(acct, name), [cdnFn(acct, name), ...]], ...]`，`name` 是账号配置路径，Worker 按 `(PLATFORM, name)` 查或建 `cert.account` 行。同一份凭据可以出现在不同平台（例如阿里云 CDN 与 ESA），二者是两行 `account`。避免运行时全局 `Map` 注册表，未引用的云厂商实现会在打包时被完整摇树移除。
-- 数据库配置分两层，与云账号同放 `conf/cloud/`。`conf/cloud/<vendor>/<engine>/<account>.js` 存放云集群凭据，`conf/cloud/<vendor>/<engine>/<db>.js` 存放逻辑库配置（供 Worker 引用），用 `./<account>.js` 引用同目录的集群文件并只覆盖 `database`。TiDB Cloud 目前是 `conf/cloud/tidb/pg/`。
+- 各 `package.json` 显式声明 `"sideEffects": false`。根目录和 `lib/package.json` 分别声明 `["./lib/zx.js"]` 和 `["./zx.js"]`。
+- 通用函数按职责拆成独立的 `export default` 模块，如 `lib/time/nowMin.js`、`lib/db/inPh.js` 和 `lib/retry/backoffMin.js`。
+- 签名头、返回值和跨模块数据优先用数组元组。禁止在模块顶层预建 `Map` 或 `Set` 注册表，确保打包时可移除未引用的云厂商实现。
+- `await import(...)` 使用静态字面量路径，配合 `Bun.build({ splitting: true })` 分块输出到 `.wrangler.dist/`。确认有任务后再加载 ACME、阿里云 CDN/CAS 等模块。
 
-## 摇树优化与按需加载约定
+## 数据库访问
 
-- 各 `package.json` 显式声明 `"sideEffects": false`（`lib/package.json` 与根目录为 `["./zx.js"]` / `["./lib/zx.js"]`）。
-- 数据库辅助函数使用纯自由函数（`pgQ`、`pgOne`、`pgOne0`、`pgE`、`pgTx`、`pgTag`），禁用对象包装器。`pgBind(...)` 调用点加 `/* @__PURE__ */`。
-- 通用原语拆分为单一职责的 `export default` 小模块（`lib/crypto/*`、`lib/http/rfc3986.js`、`lib/time/nowMin.js`、`lib/db/inPh.js`、`lib/retry/backoffMin.js`、`lib/dns/{domainClean,txtFormat}.js`）。
-- 签名头、返回值与跨模块数据优先数组元组（如 Web Fetch `HeadersInit` 元组数组），禁止在模块顶层预先建立 `Map`/`Set` 注册表。
-- 建表语句统一放在模块内的 `pg.sql`，禁止内嵌到 Worker 代码。
-- `await import(...)` 使用静态字面量路径，配合 `Bun.build({ splitting: true })` 分块输出到 `.wrangler.dist/`，重模块（ACME、阿里云 CDN/CAS）仅在确实有任务时加载。
+### 减少请求与往返
 
-## 新建、初始化 SQL 与删除 Worker
+- 以一次业务操作为单位合并读写。需要连续查询、校验、加锁和更新时，尽量用一次参数化调用在库内完成，避免 Worker 取回中间结果后再逐步发 SQL。
+- 在库内筛选任务、排序并限制每批条数，用 `UPDATE ... RETURNING` 等语句直接返回下一步所需的字段。避免逐行查询、逐条更新或写完再查。
+- [证书模块](../cf/ops/src/cert/pg.sql) 中的读写操作都可按此方式合并。
+  - 领取任务时，调用一次 `cert.cdn_claim` 即可将到期的绑定加入队列、批量领取任务并更新租约。只有需要上传证书的任务才返回证书正文和私钥。
+  - 查询状态时，`/cert` 调用一次 `cert.view_state()` 取得域名和托管证书状态，避免逐个域名查询。
+- 涉及外部服务时，先在短事务内领取任务并提交，再由 Worker 调用外部接口。回写时同时校验任务编号和租约，避免延迟响应覆盖新任务。等待网络响应期间不得持有数据库锁。
+- 审查时分别检查空闲、单条和批量任务的数据库请求次数。同一批任务尽量用固定次数的请求处理。
 
-```bash
-./cf/new.js <path> [--cron "<expr>"] [--pg <db_conf>]
-./cf/sqlInit.js <path> [--ssh <host>] [--binding <name>]
-./cf/deploy.js <path> [--sql] [--ssh <host>]
-./cf/rm.js <path>
-```
+### 函数与初始化
 
-- `sqlInit.js` 自动递归扫描 `cf/<path>/src/` 下所有 `*.sql` 文件，按目录深度升序（父目录 `pg.sql` 先于子目录 `pg.sql`）再按相对路径排序执行，支持 PostgreSQL 注释、单引号及 `$$` / `$tag$` PL/pgSQL 触发器函数拆分。
-- 本机无法直连数据库时，可用 `--ssh <host>` 或环境变量 `OPS_SQL_SSH=<host>` 指定远端主机。用标准输入传递连接串与 SQL，避免出现在命令行参数中。
+- 建表语句、函数和触发器统一放在业务模块的 `pg.sql` 中，禁止把建表语句嵌入 Worker。函数定义使用 `CREATE OR REPLACE FUNCTION`，确保同一版本可重复初始化。
+- [初始化脚本](../cf/sqlInit.js) 递归扫描 `cf/<path>/src/` 下的 `*.sql`，先按目录深度、再按相对路径排序。子模块依赖的公共对象放在父目录的 `pg.sql` 中。
+- 脚本识别 PostgreSQL 注释、单引号字符串和 `$$` 或 `$tag$` 包裹的函数体。已有表的结构变更按[清理与迁移](#清理与迁移)处理。
 
-## 数据库与 Hyperdrive 规范
+### 连接与配置
 
-- 统一使用 TiDB Cloud `ops` 数据库（`conf/cloud/tidb/pg/ops.js`），监控和证书分别使用 `monitor` 和 `cert` 模式。
-- 在 `wrangler.js` 中声明 Hyperdrive 绑定。`conf` 是 `conf/` 下的路径，`pg/ops` 简写与带 `.js` 的完整写法等价，`./cf/new.js --pg` 同理。
+- 运维 Worker 使用 TiDB Cloud 的 `ops` 库，监控和证书分别使用 `monitor` 和 `cert` 模式。
+- 在 `conf/cloud/<vendor>/<engine>/` 下分开保存集群凭据和逻辑库配置。`<db>.js` 引用同目录的 `./<account>.js`，只覆盖 `database`。
+- 在 [wrangler.js](../cf/ops/wrangler.js) 中声明 Hyperdrive 绑定，禁止硬编码密码或令牌。`conf` 路径相对于 `conf/`，也可用 `pg/ops` 简写。`./cf/new.js` 的 `--pg` 参数沿用同一规则。
 
 ```js
 export default {
@@ -62,105 +68,106 @@ export default {
 }
 ```
 
-- Worker 内直接 `import OPS from '_/db/pg/OPS.js'`，每次 `OPS(...)` 通过 `cloudflare:workers` 取 `env` 与 `waitUntil` 建连并回收，禁止模块顶层持有 TCP 连接。同一次调度里先判断有无任务再执行的逻辑放在同一个回调内，重模块在回调内动态 `import`。
-- `wrangler.js` 禁止硬编码数据库密码或 Token，统一引用 `conf/`。
+- 用 `import OPS from '_/db/pg/OPS.js'` 引入绑定。`OPS(...)` 从 `cloudflare:workers` 获取 `env` 和 `waitUntil`，负责建连和回收。禁止在模块顶层持有 TCP 连接。
+- 同一次调度在同一个 `OPS` 回调内判断和执行任务，复用连接。同一连接按完整事务串行执行。不同对象的外部请求可以并行，清理、发布和签发分别限制并发。
+- 直接调用[数据库辅助函数](../lib/db/pg.js) `pgQ`、`pgOne`、`pgOne0`、`pgE`、`pgTx`、`pgTag`，禁止再封装成对象。`pgBind(...)` 调用点加 `/* @__PURE__ */`。
 
-## 通用建表规则
+## 表结构与任务管理
 
 ### 拆表与标识
 
-- 建表前写清一行代表什么、靠哪些字段判重、谁负责更新、何时可以删除。业务键或生命周期不同的事实分别存放。
-- 主表描述对象，关联表描述对象之间的关系，任务表只保留未完成的工作。能从关系推导出的域名、账号和平台名称不在任务中重复保存。
-- 每张新表都有 `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`，关联表和任务表也一样。自增编号只标识一行，允许跳号。
+- 建表前写清每行代表什么、按哪些字段判重、谁负责更新、何时可以删除。业务键或生命周期不同的数据分表保存。
+- 主表描述对象，关联表描述关系，任务表只保留未完成的工作。能从关联关系取得的域名、账号和平台名称不在任务中重复保存。
+- 新表统一使用 `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`，关联表和任务表也一样。自增编号只标识一行，允许跳号。
 - 用 `UNIQUE` 单独约束业务键。一对一关系约束所属对象编号，多对多关系约束编号组合。参与判重的编号用 `NOT NULL`。
-- 关联字段命名为 `<对象>_id`，类型与主键一致，并声明 `REFERENCES <表>(id)` 外键。只要关系能用外键表达就必须用：对象关系在库里可见、由数据库校验，不靠调用方自觉。不使用级联删除或级联更新，清理仍按子表到主表的顺序显式执行；外键负责拦住孤立行。新增关系前在事务内确认所属对象属于本次操作。
-- 一个外部对象对应一个本地编号。按服务商返回的稳定标识查找或创建，禁止用扫描顺序、数组下标或手填序号分配资源编号。
-- JavaScript 以 `BigInt` 或十进制字符串传递 64 位编号，输出 JSON 时使用字符串。禁止用 `Number` 中转、截断或把两个编号拼成浮点数。
+- 关联字段命名为 `<对象>_id`，类型与主键一致。能用外键表达的关系必须声明 `REFERENCES <表>(id)`。新增关联前在事务内核对对象归属。禁止级联删除或更新。
+- 按服务商返回的稳定标识查找或创建本地对象。一个外部对象只分配一个本地编号，禁止按扫描顺序、数组下标或手填序号分配。
+- JavaScript 以 `BigInt` 或十进制字符串传递 64 位编号，输出 JSON 时使用字符串。禁止用 `Number` 中转、截断编号或把两个编号拼成浮点数。
 
 ### 字段类型
 
-- 开关用 `BOOLEAN NOT NULL`，查询直接写 `WHERE active`。只有确实存在第三种含义时才允许空值，例如验证记录归属未判定、外部已有、本次新增。
-- 平台、账号等配置编号用 `INTEGER`。引用本地自增行的编号用 `BIGINT`。远端 128 位标识用 `BYTEA` 保存完整 16 字节，字段命名为 `uuid`。
-- 多状态字段用 `SMALLINT` 和稳定数字编码。保留 0 表示未知的外部状态。不同状态集合独立编码，只追加新编号，不复用或重排。内部状态机用 `CHECK` 限制取值。
-- 调度时间统一为 `ts_minute`，即 `INTEGER` 存储从 Unix 纪元起经过的完整分钟，字段以 `_ts` 结尾。证书到期时间向下取整。网络请求超时单独用毫秒，变量以 `_ms` 结尾。
-- 计数器要有上限和到达上限后的处理规则。错误保存数字码，禁止保存原始响应、堆栈和凭据。域名、证书正文等原始内容只在所属表保留一份。
-- 把字段宽度、行大小、索引占用分别测量。目标库兼容 PostgreSQL 语法，不能直接用原生 PostgreSQL 的类型宽度推算目标库存储开销。
+- 开关用 `BOOLEAN NOT NULL`，查询直接写 `WHERE active`。只有确实存在第三种含义时才允许空值，如验证记录归属未判定、外部已有、本次新增。
+- 平台等配置编号用 `INTEGER`，引用本地对象时与其主键类型一致。远端 128 位标识用 `BYTEA` 保存完整 16 字节，字段名为 `uuid`。
+- 多状态字段用 `SMALLINT`，保留 0 表示未知的外部状态。不同状态集合独立编码，只追加新编号，禁止复用或重排。内部状态机用 `CHECK` 限制取值。
+- 调度时间统一用 `ts_minute`，以 `INTEGER` 存储从 Unix 纪元起经过的完整分钟，字段以 `_ts` 结尾。证书到期时间向下取整。网络请求超时用毫秒，变量以 `_ms` 结尾。
+- 计数器要有上限和达到上限后的处理规则。错误只保存数字码，禁止保存原始响应、堆栈和凭据。域名、证书正文等原始内容只在所属表保留一份。
+- 在目标库分别测量字段宽度、行大小和索引占用。兼容 PostgreSQL 语法的数据库可能采用不同的存储布局。
 
 ### 索引与并发
 
-- 从查询条件、排序和返回行数确定索引。优先复用主键、唯一索引及其最左前缀。按状态筛选少量待处理行时考虑部分索引，避免给低区分度开关单独建索引。
-- 领取任务按 `next_ts, id` 排序并限制批量。并发消费者使用 `FOR UPDATE SKIP LOCKED` 领取短租约。外部请求放在事务外，回写时同时匹配任务编号和租约。
-- 同一分钟可能发生多次替换。任务换代必须分配新编号。旧请求完成时只能更新原任务。配置没有变化时跳过写入。
-- 共享对象的创建、复用和回收必须使用一致的加锁顺序。先锁定所属对象，再变更关联。删除最后一个引用前重新检查，避免并发新增关联成为孤立行。
-- 同一数据库连接按完整事务串行执行。不同对象的网络请求可以并行，清理、发布和签发分别限制并发。
+- 按查询条件、排序和返回行数设计索引。优先复用主键、唯一索引及其最左前缀。按状态筛选少量待处理行时考虑部分索引，避免给低区分度开关单独建索引。
+- 并发消费者按 `next_ts, id` 排序，用 `FOR UPDATE SKIP LOCKED` 领取短租约。
+- 配置未变时跳过写入。任务换代必须分配新编号，即使同一分钟内多次替换，旧请求也只能更新原任务。
+- 创建、复用和回收共享对象时遵循相同的加锁顺序。先锁定所属对象，再变更关联。回收前重新检查是否仍有引用，避免遗漏并发新增的关联。
 
-### 调度时间
+### 调度与重试
 
-- 使用统一函数算出下一次执行的绝对时间，在状态变更的同一事务内写入。查询直接比较时间列和当前分钟，避免逐行解析证书、重新计算比例或调用平台接口。
-- 把首次处理、正常到期和失败重试分开。正常周期按资源的完整有效期计算，不能用导入时间、上次巡检时间或剩余时间代替生效时间。
-- 证书使用 [`renewAt`](../lib/cdn/renew.js) 计算提前量，取总有效期的 10%，按分钟向上取整并限制在 1 至 10 天。自有证书写入 `domain.renew_ts`，托管证书写入 `cf_hostname.next_ts`。
-- 同一主机有多张托管证书时，逐张计算后取最早的检查时间。Cloudflare 未返回生效时间时优先使用平台给出的有效期，其次按托管证书默认 90 天估算。缺少到期时间时一天后重查。
-- 已进入窗口而平台尚未换证时，安排未来的复查时间。测试上下限、边界前一分钟、边界当分钟、延迟导入及换证后的重新调度。
-- 旧库切换调度策略时，从已有证书的生效及到期时间回填首次执行时间，避免把所有存量证书当成首次签发。
+- 用统一函数计算下次执行的绝对时间，在变更状态的同一事务内写入。查询直接比较时间列和当前分钟，避免逐行解析证书、重新计算比例或调用平台接口。
+- 区分首次处理、正常到期和失败重试。正常周期按资源的完整有效期计算，禁止用导入时间、上次巡检时间或剩余时间代替生效时间。
+- `task_retry` 按 `(task_type_id, subject_id)` 唯一记录当前失败状态。`attempt` 为次数，`err` 为数字码。成功、换代或耗尽时删除该行，长期恢复时间保存在所属对象上。
+- 配置固定时，有效行数应由对象和关联数量决定，不能随执行次数增长。
 
 ### 清理与迁移
 
-- 每个写入口都要覆盖成功、超时、取消、重试耗尽和配置撤销。事务内按子表到主表的顺序显式清理，失败时整体回滚。
-- 外部资源仍需清理时，先持久化归属，再发起变更。服务商接受请求后，下一轮回读确认，最后删除归属。撤销最后一个可用账号前完成清理。
-- 失败重试统一记录在 `task_retry`：`(task_type_id, subject_id)` 唯一，`attempt` 为次数，`err` 为数字码。成功、换代或耗尽时删除该行；长期恢复时间仍保存在所属对象上。固定配置下，有效行数应由对象和关联数量决定，不能随执行次数增长。
-- 建表脚本只做可重复初始化，只创建缺失的对象，不升级已有的表。修改已有表的结构时单独迁移：`monitor` 模式的数据由配置重新生成，可以删除模式后重新初始化；`cert` 模式须保留有效证书，迁移前检查未完成的任务。先演练回滚，再核对新旧业务键、覆盖关系和孤立行。禁止直接清空其他业务的模式。
-- 测试至少覆盖重复初始化、重复运行、同分钟换代、并发领取、延迟响应、撤销绑定和超时清理。使用超过 JavaScript 安全整数上限的编号验证读写。
+- 每个写入口都要处理成功、超时、取消、重试耗尽和配置撤销。在事务内按子表到主表的顺序显式清理，失败时整体回滚。
+- 需要清理外部资源时，先持久化归属，再发起变更。服务商接受请求后，下一轮回读确认，最后删除归属。撤销最后一个可用账号前完成清理。
+- 初始化脚本只创建缺失的表。修改已有表的结构时单独迁移，先演练回滚，再核对新旧业务键、覆盖关系和孤立行。
+  - `monitor` 模式的数据可从配置重新生成，确认可重建后可删除该模式并重新初始化。
+  - `cert` 模式须保留有效证书，迁移前检查未完成的任务。更换调度策略时，根据存量证书的生效和到期时间回填首次执行时间，避免集中触发签发。
+  - 禁止直接清空其他业务的模式。
+- 一次性迁移脚本放在 `cf/<worker>/migrate/`，执行成功后立即删除，不在仓库保留。
+- 临时模式和探测表统一用 `probe_` 前缀。用完以 `DROP SCHEMA ... CASCADE` 删除临时模式，交付前检查 `information_schema.schemata` 无残留、`public` 为空。
+- 本机临时脚本、日志和备份放在 `/tmp/ops-*`，验证后删除。需要留档的备份另存并注明保留期限。
 
-### 临时资源
+## 证书与定时任务
 
-- 一次性迁移脚本放在 `cf/<worker>/migrate/`，执行成功后立即删除，仓库里不保留；建表脚本继续只做可重复初始化。
-- 临时 schema、探测表统一用 `probe_` 前缀，用完 `DROP SCHEMA ... CASCADE`。交付前确认 `information_schema.schemata` 没有残留、`public` 为空。
-- 本机临时脚本、日志和备份放在 `/tmp/ops-*`，验证完成后删除；确实需要留档的备份另存到明确位置并写明保留期限。
-- 发布产物 `.wrangler.dist/`、`.wrangler.deploy.json` 由发布脚本清理；`.wrangler/tmp/` 是本地缓存可随时删除；`.zcode/`、`.codegraph/` 不提交。
-- Cloudflare 的旧 Worker 版本由平台管理，不手工删除。Hyperdrive 配置按绑定名复用；发现无人引用的配置时先确认，再删除。
+### 账号与站点
 
-## 证书表与定时任务
+- 阿里云账号放在 `conf/cloud/aliyun/<account>/_.js`，华为云账号放在 `conf/cloud/huawei/<region>/<account>.js`。账号文件默认导出凭据 `[AK, SK]`，用 `ACCOUNT` 导出账号所有者，不写平台或本地编号。
+- 修改 `conf/site/<域名>.js` 后重新发布运维 Worker，由[配置脚本](../tool/lib/site/cert.js)生成 `conf/cert/DOMAIN.js`。每个站点按 `[域名, DNS 绑定, 分发绑定列表]` 组织。同一份凭据用于阿里云 CDN 和 ESA 时，按服务分别建账号。
+- [证书库](../cf/ops/src/cert/pg.sql) 用 `cloud`、`service`、`user` 分别记录云厂商、服务和账号所有者。所有者用邮箱或 `account/user` 标识。服务通过 `cloud_id` 关联厂商，`account` 按 `(service_id, user_id)` 唯一。
+- Worker 调用 `cert.account_get` 一次查找或创建厂商、服务、用户和账号，取得数据库分配的账号编号。
+- `task_type` 记录任务名。`task_retry.subject_id` 随任务类型指向域名、分发绑定、记录集或托管主机名，因此不设单表外键。
 
-- [域名和证书](../cf/ops/src/cert/pg.sql)
-  - `cloud`、`service`、`user` 正交保存云厂商、服务（如 dns、cdn、esa）和账号所有者（邮箱或 `account/user`），`account` 记录"某用户在某服务下的账号"：`(service_id, user_id)` 唯一，厂商经 `service.cloud_id` 取得。编号只来自自增列。
-  - `task_type` 是任务名词表（`cert_issue`、`cdn_sync`、`dns_challenge`、`cf_hostname_check`），`task_retry` 按 `(任务, 主体)` 记录当前失败状态；`subject_id` 指向各任务自己的主体（域名、cdn、记录集、cf 主机名），因此不设外键。
-  - `domain` 用 `account_id` 关联 DNS 账号。站点从配置移除时先停用并清理证书；DNS 队列清理完 TXT 后整行删除域名及其 `cert`、`cert_job`、`cdn`、`cf_hostname` 等关联行，重新加入配置时立即签发。
-  - `cert` 每个域名一行，保存当前证书和私钥；证书固定覆盖根域名与泛域名，不再单独记录覆盖关系。
-  - `cert_job` 控制签发进度，`acme_order` 保存远端订单和临时密钥，`acme_authorization` 连接订单与验证值。结束订单时删除授权和临时密钥。
-  - `challenge_record_set` 按域名和记录种类唯一，`challenge_value` 按记录集和值唯一，`dns_job` 按记录集唯一。只删除已登记为自有的值。
-- [Cloudflare 托管证书](../cf/ops/src/cert/cf/pg.sql)
-  - `cf_zone` 按远端区域标识唯一。部署脚本从 API 获取标识，Worker 自动分配本地编号。共用区域的站点复用同一行。
-  - `cf_hostname` 按主机名和区域编号唯一，记录主机名状态与下次巡检时间。`cf_cert` 独立保存证书状态及验证时间；失败重试见 `task_retry`。
-  - 主机名与证书使用[独立编码](../cf/ops/src/cert/cf/code.js)。移除绑定时先删证书状态，再删绑定，最后回收无人引用的区域，重试行随同步回收。
-- 领取、到期判断和清理封装在 [cert/pg.sql](../cf/ops/src/cert/pg.sql) 的函数里（`cert_job_claim`、`cdn_claim`、`dns_claim`、`renewal_domains`、`retry_jobs`、`domain_purge`、`retire_order`、`account_get`、`view_state`），Worker 每步只发一条语句；一次定时任务的所有任务共用一个连接。
-- [证书分发](../cf/ops/src/cert/cdn/pg.sql)
-  - `cdn` 按域名编号与 `account_id` 唯一。证书更新或启用绑定时，触发器为对应的 `cdn_job` 分配新编号。
-  - 上传前校验证书覆盖范围。绑定成功后进入清理阶段，清理失败时只重试清理。调度周期见[续签与清理](../cf/README.md#续签与清理)。
-- 禁止向 HTTP 接口或日志输出私钥、证书正文、验证值、数据库密码和云账号密钥。
+### 签发与清理
 
-## 发布流程与权限要求
+- `domain.account_id` 关联 DNS 账号。`cert` 每个域名一行，保存当前证书和私钥。证书固定覆盖根域名和泛域名，无需另存覆盖关系。
+- `cert_job_claim` 结合 `renewal_domains` 和 `retry_jobs` 领取到期和重试任务。`cert_job` 记录签发进度，`acme_order` 保存远端订单和临时密钥，`acme_authorization` 关联订单与验证值。结束订单时用 `retire_order` 清理授权和临时密钥。
+- `dns_claim` 领取 DNS 任务。`challenge_record_set` 按域名和记录种类唯一，`challenge_value` 按记录集和值唯一，`dns_job` 按记录集唯一。只删除已登记为自有的值。
+- 站点移除后先停用并清理证书。待 DNS 队列清理完 TXT，再用 `domain_purge` 删除关联行及域名。重新加入配置时立即签发。
 
-为 `conf/cloud/cloudflare/i18n.site.js` 中的 `CF_TOKEN` 授予以下账号权限。
+### 分发与托管
 
-- 账户 → Workers Scripts → 编辑
-- 账户 → Hyperdrive → 编辑
-- 账户 → Account Settings → 读取
+- [证书分发](../cf/ops/src/cert/cdn/pg.sql)的 `cdn` 按域名编号与 `account_id` 唯一。证书更新或启用绑定时，触发器为对应的 `cdn_job` 分配新编号。
+- 上传前校验证书覆盖范围。绑定成功后进入清理阶段，清理失败时只重试清理。
+- [托管证书](../cf/ops/src/cert/cf/pg.sql)的 `cf_zone` 按远端区域标识唯一。部署脚本获取远端标识，数据库分配本地编号。共用区域的站点复用同一行。
+- `cf_hostname` 按域名编号和区域编号唯一，记录主机名状态与下次巡检时间。`cf_cert` 单独保存证书状态及验证时间。主机名与证书使用[独立编码](../cf/ops/src/cert/cf/code.js)。
+- 移除绑定时先删证书状态，再删绑定，最后回收无人引用的区域，同时清理对应的重试行。
 
-运行 `deploy.js` 后，脚本依次执行以下操作。
+### 续签与巡检
 
-- 确保 `cf/` 与 Worker 自身依赖已安装。
-- 如指定 `--sql`，扫描并执行模块目录下所有 `pg.sql`。
-- 导入 `wrangler.js` 并按约定展开 `cron`/`hyperdrive` 简写，同步创建或更新 Hyperdrive。
-- 使用 `_/lib/bundle.js` 分块打包，输出到 `.wrangler.dist/`。临时配置文件 `.wrangler.deploy.json` 包含入口路径、模块规则和跳过二次打包的选项。
-- 调用 `wrangler deploy --config .wrangler.deploy.json`，在 `finally` 中清理 `.wrangler.deploy.json` 与 `.wrangler.dist/`。
-- 输出访问地址（优先自定义域名，否则 `workers.dev`）。
+- 用 [`renewAt`](../lib/cdn/renew.js) 计算续签提前量，取总有效期的 10%，向上取整到分钟，限制在 1 至 10 天。自有证书的续签时间写入 `domain.renew_ts`。
+- 同一主机有多张托管证书时，逐张计算并将最早的检查时间写入 `cf_hostname.next_ts`。Cloudflare 未返回生效时间时，优先用平台给出的有效期，否则按默认 90 天估算。缺少到期时间时一天后重查。
+- 进入续签窗口后，若平台尚未换证，按[续签与清理](../cf/README.md#续签与清理)安排下次复查。换证后按新证书重新计算。
 
-## 发布检查
+## 发布与检查
 
-- 对修改的 JavaScript 文件运行格式检查。
-- `bun test`
-- `bun run lint` 和 `bun run knip`
-- 若新增或修改 `pg.sql`，先执行 `./cf/sqlInit.js <path> --ssh c1` 或部署时带 `--sql --ssh c1`。
-- 部署后实测 `curl -i <URL>/`、`/monitor`、`/cert` 返回 HTTP `200` 且不包含任何密钥/密码。
-- 若有 `cron`，捕获 1 个周期日志确认 `outcome: "ok"`、无异常。
-- 若 `wrangler deploy` 打印 `Current Version ID` 后偶发挂起，终止进程并确认无残留 `.wrangler.deploy.json` / `.wrangler.dist/`。
+### 发布前
+
+- 为 `conf/cloud/cloudflare/i18n.site.js` 中的 `CF_TOKEN` 授予以下账号权限。
+  - 账户 → Workers Scripts → 编辑
+  - 账户 → Hyperdrive → 编辑
+  - 账户 → Account Settings → 读取
+- 按 [JavaScript 规范](./js.md) 检查改动过的文件格式，运行 `bun test`、`bun run lint` 和 `bun run knip`。
+- 数据库测试覆盖重复初始化、重复运行、同分钟换代、并发领取、延迟响应、撤销绑定和超时清理。用超过 JavaScript 安全整数上限的编号验证读写。
+- 续签测试覆盖提前量上下限、窗口开启前一分钟、开启当分钟、延迟导入和换证后的重新调度。
+- 新增或修改 `pg.sql` 后，先运行 `./cf/sqlInit.js <path> --ssh c1`，或发布时带 `--sql --ssh c1`。本机能直连时可省略 `--ssh c1`。
+
+### 发布与核验
+
+- [发布脚本](../cf/deploy.js) 检查依赖，按选项初始化数据库，解析 `wrangler.js`，同步 Hyperdrive 绑定，分块打包并调用 `wrangler deploy`。发布后优先输出自定义域名，否则输出 `workers.dev` 地址。
+- 用 `curl -i <URL>/` 检查运维 Worker 首页，同时检查 `/monitor` 和 `/cert`，均应返回 HTTP `200`。HTTP 响应和日志禁止包含私钥、证书正文、验证值、数据库密码和云账号密钥。
+- 配置了定时任务时，观察一个完整周期的日志，确认 `outcome: "ok"` 且无异常。
+- 若 `wrangler deploy` 打印 `Current Version ID` 后挂起，终止进程并确认发布脚本已清理 `.wrangler.deploy.json` 和 `.wrangler.dist/`。
+- `.wrangler/tmp/` 是可删除的本地缓存。`.zcode/` 和 `.codegraph/` 不提交。
+- Cloudflare 管理旧 Worker 版本，无需手工删除。Hyperdrive 按配置名 `name`（如 `ops-pg`）复用，`binding`（如 `OPS`）是 Worker 内的引用名。删除配置前先确认已无引用。
