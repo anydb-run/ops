@@ -1,12 +1,15 @@
 import sha256Hex from 'lib/crypto/sha256Hex.js'
 import api from '_/lib/api.js'
-import load, { configLoad } from '../load.js'
+import load, { certSite, configLoad } from '../load.js'
 import { cloudOpen } from './edge.js'
 
 // Workers never return secret values. Keep only a digest of the last successful update.
 export default async (token, account, worker, refresh) => {
   const files = new Set(
-    (await load()).map(([, , , file]) => file).filter(Boolean)
+    (await load())
+      .filter(certSite)
+      .map(([, , , file]) => file)
+      .filter(Boolean)
   )
   if (!files.size) return
   const path =

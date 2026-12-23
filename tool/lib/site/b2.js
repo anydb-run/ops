@@ -30,7 +30,7 @@ export const REMOVE_RESPONSE_HEADER_LI = [
     return storage.downloadUrl + '/file' + url.pathname
   }
 
-export default async ([file, endpoint, index]) => {
+export default async ([file, endpoint, index, days]) => {
   const { default: acct } = await configLoad(file)
   const response = await fetch(
     'https://api.backblazeb2.com/b2api/v4/b2_authorize_account',
@@ -68,6 +68,17 @@ export default async ([file, endpoint, index]) => {
     buckets[0].bucketType !== 'allPublic'
   )
     throw new Error('Expected public bucket in configured account')
+  if (index === null) {
+    const rules = buckets[0].lifecycleRules
+    if (
+      rules?.length !== 1 ||
+      rules[0].fileNamePrefix !== '' ||
+      rules[0].daysFromHidingToDeleting !== days ||
+      rules[0].daysFromUploadingToHiding != null
+    )
+      throw Error('Unexpected asset bucket history policy')
+    return [base, null]
+  }
   const home = await fetch(base + '/' + index, {
     method: 'HEAD',
     redirect: 'manual'

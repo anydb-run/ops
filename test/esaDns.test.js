@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { LINE_CN, LINE_DEFAULT } from 'conf/cloud/huawei/dns.js'
-import { dnsSync } from '../tool/lib/esa/dns.js'
+import { dnsLineEmpty, dnsSync } from '../tool/lib/esa/dns.js'
 
 const DOMAIN = 'example.org',
   AUTH = '_esaauth.' + DOMAIN,
@@ -155,4 +155,21 @@ test('Huaweicloud keeps CN and default records independent across updates', asyn
   await expect(dnsSync(req, [desired[0], desired[0]], true)).rejects.toThrow(
     'Duplicate'
   )
+})
+
+test('a disabled route only falls back if its own address records are absent', async () => {
+  const writes = [],
+    rows = [
+      cname('a'),
+      { ...cname('b'), line: LINE_CN, name: 'sub.' + DOMAIN + '.' }
+    ]
+  const req = mock(rows, writes)
+  await dnsLineEmpty(req, DOMAIN, LINE_CN)
+  for (const type of ['CNAME', 'A', 'AAAA']) {
+    const stale = { ...cname('c'), type, line: LINE_CN }
+    await expect(
+      dnsLineEmpty(mock([...rows, stale], writes), DOMAIN, LINE_CN)
+    ).rejects.toThrow('existing DNS')
+  }
+  expect(writes).toEqual([])
 })

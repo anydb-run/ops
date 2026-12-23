@@ -64,7 +64,10 @@ export const phasePlan = async (zone, phase, desired) => {
       // Only the root gets a cache-key marker. Other paths start with "/" and trim to "".
       uri = {
         path: {
-          expression: `concat("${prefix}", wildcard_replace(http.request.uri.path, "/", "/${index}"))`
+          expression:
+            index === null
+              ? `concat("${prefix}", http.request.uri.path)`
+              : `concat("${prefix}", wildcard_replace(http.request.uri.path, "/", "/${index}"))`
         },
         query: {
           expression:

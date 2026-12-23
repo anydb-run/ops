@@ -10,6 +10,10 @@ const monitorRun = async (scheduled_time, sql) => {
     const { cdnCronLazy } = await import('./cert/cdn/cron.js')
     return await cdnCronLazy(scheduled_time, sql)
   },
+  flatRun = async (sql) => {
+    const { flatTick } = await import('./flat/cron.js')
+    await flatTick(sql)
+  },
   dnsRun = async (min, sql) => {
     const { default: run } = await import('./cert/challenge.js')
     await run(min, sql)
@@ -25,7 +29,8 @@ export default async (controller, env, ctx) => {
         ['monitor', monitorRun(scheduled_time, sql)],
         ['cert', certRun(scheduled_time, env.CF_SAAS, ctx, sql)],
         ['cdn', cdnRun(scheduled_time, sql)],
-        ['dns', dnsRun(min, sql)]
+        ['dns', dnsRun(min, sql)],
+        ['flat', flatRun(sql)]
       ],
       res_li = await Promise.allSettled(task_li.map(([, p]) => p))
     res_li.forEach((res, idx) => {

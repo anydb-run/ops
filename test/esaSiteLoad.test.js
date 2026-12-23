@@ -2,10 +2,12 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import {
+  ACTION_ASSET,
   ACTION_REDIRECT,
   ACTION_STATIC,
   EDGE_CF_SAAS,
-  EDGE_ESA
+  EDGE_ESA,
+  EDGE_ONE
 } from 'conf/site/_.js'
 import { LINE_CN, LINE_DEFAULT } from 'conf/cloud/huawei/dns.js'
 import { siteConfig, siteFiles } from '../tool/lib/site/load.js'
@@ -120,4 +122,56 @@ test('B2 uses the native download endpoint with a fixed bucket prefix', () => {
     storage.downloadUrl + '/file/demo'
   )
   expect(() => downloadBase(storage, endpoint.replace('001', '002'))).toThrow()
+})
+
+test('flattening only accepts apex lines with an explicit mainland subnet', () => {
+  const lines = [
+      [LINE_CN, 'cn.example.net', '219.141.136.0/24'],
+      [LINE_DEFAULT, 'fallback.example.net', '']
+    ],
+    make = (flat) => siteConfig(domain, [dns, [apex, wild]], false, flat)
+  expect(certSource([make(lines)])).toContain(JSON.stringify(lines))
+  for (const invalid of [
+    [lines[0], lines[0]],
+    [[LINE_CN, domain, '']],
+    [[LINE_CN, 'edge.test', '256.0.0.0/24']],
+    [['unknown', 'edge.test', '']]
+  ])
+    expect(() => make(invalid)).toThrow()
+})
+
+test('asset domains use the parent DNS zone and never issue apex certificates', () => {
+  const account = 'cloud/tencent/demo.js',
+    route = (name, cname) => [
+      name,
+      [
+        [LINE_DEFAULT, cf],
+        [LINE_CN, [EDGE_ONE, account, cname]]
+      ],
+      [ACTION_ASSET, demoAccount, endpoint, 30]
+    ],
+    demoAccount = 's3/backblaze/demo.js',
+    asset = siteConfig(domain, [dns, [route('0', null)]])
+  expect(asset[0]).toBe('0.' + domain)
+  expect(asset[8]).toBe(domain)
+  expect(asset[5]).toEqual([demoAccount, endpoint, null, 30])
+  expect(lineRecords(asset[4], [], 'edge.example.net')).toEqual([
+    ['0.' + domain, 'CNAME', 'edge.example.net', LINE_DEFAULT]
+  ])
+  expect(certSource([site, asset])).toBe(certSource([site]))
+  const ready = siteConfig(domain, [dns, [route('0', 'cdn.example.net')]])
+  expect(lineRecords(ready[4], [], 'edge.example.net')[1]).toEqual([
+    '0.' + domain,
+    'CNAME',
+    'cdn.example.net',
+    LINE_CN
+  ])
+  for (const host of ['@', '*', '0.example', '../x'])
+    expect(() => siteConfig(domain, [dns, [route(host, null)]])).toThrow()
+  expect(() => siteConfig(domain, [dns, [route('0', '0.' + domain)]])).toThrow()
+  expect(() =>
+    siteConfig(domain, [dns, [route('0', null)]], false, [
+      [LINE_CN, 'edge.example.net', '123.1.2.0/24']
+    ])
+  ).toThrow()
 })

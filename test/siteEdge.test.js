@@ -273,3 +273,12 @@ test('inactive SaaS stops before provisioning and unrelated errors propagate', a
     expect(calls).toEqual([['custom_hostnames?hostname=' + domain, undefined]])
   }
 })
+
+test('asset-only origins preserve the object path without a homepage', async () => {
+  const rules = new Map(await siteRules('0.' + domain, [base, null])),
+    [rule] = rules.get('http_request_transform')
+  expect(rule.expression).toBe('http.host eq "0.example.org"')
+  expect(rule.action_parameters.uri.path.expression).toBe(
+    'concat("/file/demo", http.request.uri.path)'
+  )
+})

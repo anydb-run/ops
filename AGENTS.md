@@ -3,3 +3,4 @@
 - NixOS 全盘安装与重装 [./skill/nix.setup.md](./skill/nix.setup.md)
 - NixOS 软件添加与版本升级 [./skill/nix.soft.md](./skill/nix.soft.md)
 - Cloudflare Worker 发布与开发 [./skill/worker.md](./skill/worker.md)
+- PostgreSQL 建表指南 [./skill/sql.md](./skill/sql.md)

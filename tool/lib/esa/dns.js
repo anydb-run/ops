@@ -131,7 +131,12 @@ const MANAGED = 'ops-site',
     }
   }
 
-export const dnsOpen = async (domain, acct) => {
+export const dnsLineEmpty = async (req, name, line) => {
+    const rows = await recordRead(req, dotEnsure(name), line)
+    if (rows.some((row) => ['A', 'AAAA', 'CNAME'].includes(row.type)))
+      throw Error('Check existing DNS records before disabling this line')
+  },
+  dnsOpen = async (domain, acct) => {
     const ak = acct[0],
       sk = acct[1],
       zone = await hwZoneId(ak, sk, domain)

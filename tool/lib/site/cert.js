@@ -1,12 +1,14 @@
 import { basename } from 'node:path'
 import { rename } from 'node:fs/promises'
 import write from '@3-/write'
-import load from './load.js'
+import load, { certSite } from './load.js'
 
 const path = import.meta.dirname + '/../../../conf/cert/DOMAIN.js'
 
-export const certSource = (site_li) => {
-  const names = new Map(),
+export const certSource = (sites) => {
+  // Direct CDN hosts use managed TLS and must not become ACME zones.
+  const site_li = sites.filter(certSite),
+    names = new Map(),
     lines = ['// Generated from site configuration.'],
     use = (file) => {
       if (!names.has(file)) {
@@ -31,12 +33,25 @@ export const certSource = (site_li) => {
       const [def, mail] = use(file)
       return def + ', ' + mail
     },
+    flat = [],
     saas = site_li
       .filter(([, , , cf]) => cf)
       .map(([domain, , , cf]) => [domain, basename(cf, '.js')]),
-    row_li = site_li.map(([domain, dns, esa, , , , legacy]) => {
+    row_li = site_li.map(([domain, dns, esa, , , , legacy, routes = []]) => {
       const dns_arg = acct(dns),
         cdn_li = []
+      if (routes.length) {
+        const [cred] = use(dns)
+        flat.push(
+          '  [' +
+            JSON.stringify(domain) +
+            ', ' +
+            cred +
+            ', ' +
+            JSON.stringify(routes) +
+            ']'
+        )
+      }
       if (esa) {
         const cdn_arg = acct(esa)
         if (legacy) cdn_li.push('cdnAliyun(' + cdn_arg + ')')
@@ -62,7 +77,10 @@ export const certSource = (site_li) => {
     lines.join('\n') +
     '\n\nexport const SAAS = ' +
     JSON.stringify(saas) +
-    '\n\nexport default [\n' +
+    '\n\nexport const FLAT = [\n' +
+    flat.join(',\n') +
+    '\n]\n' +
+    '\nexport default [\n' +
     row_li.join(',\n') +
     '\n]\n'
   )

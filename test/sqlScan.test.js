@@ -42,6 +42,7 @@ describe('sqlDirScan', () => {
     const file_li = await sqlDirScan(join(import.meta.dirname, '../cf/ops/src'))
     expect(file_li.map((item) => item[SQL_FILE])).toEqual([
       'cert/pg.sql',
+      'flat/pg.sql',
       'monitor/pg.sql',
       'cert/cdn/pg.sql',
       'cert/cf/pg.sql'
