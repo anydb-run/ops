@@ -60,6 +60,10 @@ in {
     };
   };
 
+  # Write the public DNS list straight to /etc/resolv.conf instead of running
+  # the systemd-resolved stub and cache on 127.0.0.53.
+  services.resolved.enable = lib.mkForce false;
+
   systemd.network = {
     enable = true;
     networks."10-uplink" = {
