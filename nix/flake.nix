@@ -52,7 +52,18 @@
     linuxSystems = ["x86_64-linux" "aarch64-linux"];
     forLinux = f: lib.genAttrs linuxSystems (system: f nixpkgs.legacyPackages.${system});
   in {
-    lib.layout = import ./boot/layout.nix;
+    lib = {
+      layout = (import ./boot/layout.nix) false;
+      hostLayout = builtins.listToAttrs (map (host: let
+        rawLvSize = host.raw_lv_size or "";
+      in {
+        name = host.name;
+        value = {
+          raw_lv_size = rawLvSize;
+          volumes = (import ./boot/layout.nix) (rawLvSize != "");
+        };
+      }) hosts);
+    };
 
     nixosConfigurations = builtins.listToAttrs (
       lib.concatMap (host: [
@@ -81,6 +92,7 @@
           e2fsprogs
           gptfdisk
           grub2
+          lvm2
           nixos-install-tools
           parted
           util-linux

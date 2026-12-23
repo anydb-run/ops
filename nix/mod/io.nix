@@ -1,0 +1,19 @@
+{
+  host,
+  isVm,
+  lib,
+  ...
+}: let
+  rawLv = (host.raw_lv_size or "") != "";
+in {
+  services.udev.extraRules =
+    lib.optionalString isVm ''
+      # Virtualized disks on KVM (including ARM64 virtio disks marked ROTA=1)
+      # perform best with the none scheduler and bounded read-ahead.
+      ACTION=="add|change", KERNEL=="sd[a-z]|vd[a-z]|nvme[0-9]n[0-9]", ATTR{removable}=="0", ATTR{queue/scheduler}="none", ATTR{queue/add_random}="0", ATTR{queue/read_ahead_kb}="128"
+    ''
+    + lib.optionalString rawLv ''
+      # Expose a stable zero-config symlink for AnyDB RawBlockVol auto-discovery.
+      ACTION=="add|change", KERNEL=="dm-*", ENV{DM_VG_NAME}=="vg0", ENV{DM_LV_NAME}=="anydb_raw", SYMLINK+="anydb/raw", OWNER="anydb", GROUP="anydb", MODE="0660", ATTR{queue/read_ahead_kb}="0", ATTR{queue/add_random}="0"
+    '';
+}

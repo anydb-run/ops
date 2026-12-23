@@ -31,6 +31,7 @@
     e2fsprogs
     gptfdisk
     cloud-utils
+    lvm2
   ];
 
   boot = {
@@ -55,6 +56,7 @@
         "virtio_net"
         "virtio_mmio"
         "nvme"
+        "dm_mod"
         "ahci"
         "ata_piix"
         "sd_mod"

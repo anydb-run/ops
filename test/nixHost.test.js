@@ -38,6 +38,7 @@ import nixGen, {
   VPS_IPV6_RECOVERY,
   VPS_NTS_PREFER_IPV4,
   VPS_NTS_EXTENDED_SLEW,
+  VPS_RAW_LV_SIZE,
   VPS_UPLINK,
   VPS_DNS_V4,
   VPS_DNS_V6,
@@ -182,6 +183,9 @@ describe('host tree and nix config helpers', () => {
 
     const disk_nix = await read(join(DIR_NIX, 'boot/disk.nix')),
       boot_nix = await read(join(DIR_NIX, 'boot/default.nix')),
+      mod_default_nix = await read(join(DIR_NIX, 'mod/default.nix')),
+      vm_nix = await read(join(DIR_NIX, 'mod/vm.nix')),
+      io_nix = await read(join(DIR_NIX, 'mod/io.nix')),
       net_tune_nix = await read(join(DIR_NIX, 'mod/net-tune.nix')),
       sys_nix = await read(join(DIR_NIX, 'mod/sys.nix')),
       gc_nix = await read(join(DIR_NIX, 'mod/gc.nix')),
@@ -192,11 +196,20 @@ describe('host tree and nix config helpers', () => {
       deploy_js = await read(join(DIR_NIX, 'lib/deploy.js'))
     expect(disk_nix).toContain('disko.enableConfig = false;')
     expect(disk_nix).toContain('devices = lib.mkForce ["nodev"];')
+    expect(disk_nix).toContain('boot.initrd =')
+    expect(disk_nix).toContain('services.lvm.enable = true;')
     expect(disk_nix).not.toContain('options = lib.mkForce')
     expect(disk_nix).toContain('inherit (vol) neededForBoot;')
     expect(disk_nix).not.toContain('"commit=60"')
     expect(disk_nix).not.toContain('chattr +C /mnt/db /tmp /var/lib')
+    expect(mod_default_nix).toContain('./vm.nix')
+    expect(mod_default_nix).toContain('./io.nix')
+    expect(vm_nix).toContain('"kernel.io_uring_disabled" = 0;')
+    expect(vm_nix).toContain('if rawLv then 10 else 60')
+    expect(io_nix).toContain('SYMLINK+="anydb/raw"')
+    expect(io_nix).toContain('ATTR{queue/scheduler}="none"')
     expect(net_tune_nix).toContain('"net.ipv4.tcp_ecn" = 2;')
+    expect(net_tune_nix).toContain('"net.core.netdev_max_backlog" = 16384;')
     expect(net_tune_nix).not.toContain('tcp_migrate_req')
     expect(net_tune_nix).not.toContain('tcp_notsent_lowat')
     expect(sys_nix).toContain('"fs.nr_open" = nofile;')
@@ -256,6 +269,7 @@ describe('host tree and nix config helpers', () => {
       srv_nix = await read(join(DIR_NIX, 'soft/anydb/srv.nix'))
     expect(rust_srv_nix).toContain('Type = "notify";')
     expect(rust_srv_nix).toContain('ExecReload =')
+    expect(rust_srv_nix).toContain('LimitMEMLOCK = "infinity";')
     expect(anydb_base_nix).toContain('anydb-peers-fw')
     expect(compact_nix).toContain('./service.nix')
     expect(compact_nix).not.toContain('easytier')
@@ -271,7 +285,12 @@ describe('host tree and nix config helpers', () => {
       expect(item.timezone).toBe(TIMEZONE)
       expect(Array.isArray(item.dns_v4)).toBe(true)
       expect(Array.isArray(item.dns_v6)).toBe(true)
-      expect(Array.isArray(item.ntp_nts)).toBe(true)
+      expect(item.ntp_nts).toBeArray()
+      if (item.name.startsWith('c-us-')) {
+        expect(item.raw_lv_size).toBe('50G')
+      } else {
+        expect(item.raw_lv_size).toBeUndefined()
+      }
     }
 
     const def_conf = vpsConfResolve()
@@ -280,6 +299,14 @@ describe('host tree and nix config helpers', () => {
     expect(def_conf[VPS_CONNTRACK_BUCKETS]).toBe(0)
     expect(def_conf[VPS_NTS_EXTENDED_SLEW]).toBe(false)
     expect(def_conf[VPS_NTS_PREFER_IPV4]).toBe(false)
+    expect(def_conf[VPS_RAW_LV_SIZE]).toBe('')
+    expect(vpsConfResolve({ RAW_LV_SIZE: '50G' })[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(() => vpsConfResolve({ RAW_LV_SIZE: '50g' })).toThrow(
+      'Invalid RAW_LV_SIZE'
+    )
+    expect(() => vpsConfResolve({ RAW_LV_SIZE: '0G' })).toThrow(
+      'Invalid RAW_LV_SIZE'
+    )
     expect(def_conf[VPS_SOFT]).toEqual(base_name_li)
     expect(def_conf[VPS_LOCALE]).toBe(LOCALE)
     expect(def_conf[VPS_TIMEZONE]).toBe(TIMEZONE)

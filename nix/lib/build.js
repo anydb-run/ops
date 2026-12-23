@@ -1,6 +1,6 @@
 import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { env } from 'node:process'
+import { env, pid } from 'node:process'
 import { HOST_NAME } from 'lib/host/flat.js'
 import $ from 'lib/zx.js'
 import { sha256File } from './hash.js'
@@ -99,7 +99,12 @@ export const IMG_ZST = 0,
     }
     const flake_ref = flakeRef(DIR_NIX),
       attr_name = host_name + '-boot',
-      volume_li = JSON.parse(await nixEvalJson(flake_ref + '#lib.layout'))
+      host_layout = JSON.parse(
+        await nixEvalJson(flake_ref + '#lib.hostLayout.' + host_name)
+      ),
+      raw_lv_size = host_layout.raw_lv_size || '',
+      use_raw_lv = raw_lv_size !== '',
+      volume_li = host_layout.volumes
 
     await grubDevicesVerify(flake_ref, attr_name)
 
@@ -135,11 +140,15 @@ export const IMG_ZST = 0,
 
     const run = $({ env: clean_env }),
       bytes = await nixPathSize(toplevel),
-      size_gb = Math.max(3, Math.ceil((bytes * 1.6) / 1073741824) + 2),
+      size_gb = Math.max(
+        use_raw_lv ? 4 : 3,
+        Math.ceil((bytes * 1.6) / 1073741824) + (use_raw_lv ? 3 : 2)
+      ),
       raw_path = join(IMG_DIR, attr_name + '.raw'),
       zst_path = raw_path + '.zst',
       mnt = join(MNT_BASE, attr_name),
-      top_mnt = join(MNT_BASE, attr_name + '-top')
+      top_mnt = join(MNT_BASE, attr_name + '-top'),
+      vg_tmp = 'anydb_build_' + pid
 
     await rm(raw_path, { force: true })
     await rm(zst_path, { force: true })
@@ -148,26 +157,46 @@ export const IMG_ZST = 0,
 
     await run`truncate -s ${size_gb + 'G'} ${raw_path}`
     const loop = (
-      await run`losetup --find --show --partscan ${raw_path}`
-    ).stdout.trim()
+        await run`losetup --find --show --partscan ${raw_path}`
+      ).stdout.trim(),
+      p2 = loop + 'p2',
+      p3 = loop + 'p3',
+      p4 = loop + 'p4',
+      lvm_cfg =
+        'devices { filter = ["a|^' +
+        p4 +
+        '$|", "r|.*|"]; use_devicesfile = 0; }',
+      btrfs_dev = use_raw_lv ? '/dev/' + vg_tmp + '/root' : p4
 
+    let vg_created = false
     try {
       await run`sgdisk -Z ${loop}`
       await run`sgdisk -n 1:2048:+1M -t 1:EF02 -c 1:BIOS ${loop}`
       await run`sgdisk -n 2:0:+256M -t 2:EF00 -c 2:ESP ${loop}`
       await run`sgdisk -n 3:0:+1G -t 3:8300 -c 3:BOOT ${loop}`
-      await run`sgdisk -n 4:0:0 -t 4:8300 -c 4:NIXOS ${loop}`
+      if (use_raw_lv) {
+        await run`sgdisk -n 4:0:0 -t 4:8E00 -c 4:ANYDB_PV ${loop}`
+      } else {
+        await run`sgdisk -n 4:0:0 -t 4:8300 -c 4:NIXOS ${loop}`
+      }
       await run`partprobe ${loop}`.nothrow()
 
-      const p2 = loop + 'p2',
-        p3 = loop + 'p3',
-        p4 = loop + 'p4'
+      if (use_raw_lv) {
+        // Use a temporary VG name and strict single-device filter so a builder
+        // already running vg0 can safely build images for other hosts.
+        await run`pvcreate --config ${lvm_cfg} -ff -y ${p4}`
+        await run`vgcreate --config ${lvm_cfg} -s 16M ${vg_tmp} ${p4}`
+        vg_created = true
+        await run`lvcreate --config ${lvm_cfg} -L 16M -n anydb_raw ${vg_tmp}`
+        await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/anydb_raw'} bs=4096 count=64 conv=fsync`
+        await run`lvcreate --config ${lvm_cfg} -l 100%FREE -n root ${vg_tmp}`
+      }
 
       await run`mkfs.vfat -F 32 -n ESP ${p2}`
       await run`mkfs.ext4 -F -L BOOT ${p3}`
-      await run`mkfs.btrfs -f -L NIXOS ${p4}`
+      await run`mkfs.btrfs -f -L NIXOS ${btrfs_dev}`
 
-      await run`mount ${p4} ${top_mnt}`
+      await run`mount ${btrfs_dev} ${top_mnt}`
       for (const { name: sub } of volume_li) {
         await run`btrfs subvolume create ${join(top_mnt, sub)}`
       }
@@ -178,7 +207,7 @@ export const IMG_ZST = 0,
         const target = join(mnt, mountpoint),
           opts = ['subvol=' + name, ...options].join(',')
         await mkdir(target, { recursive: true })
-        await run`mount -o ${opts} ${p4} ${target}`
+        await run`mount -o ${opts} ${btrfs_dev} ${target}`
         if (noCow) await run`chattr +C ${target}`
       }
 
@@ -200,9 +229,19 @@ export const IMG_ZST = 0,
       }
 
       await grubCfgVerify(mnt, target_sys)
+
+      if (use_raw_lv) {
+        await run`umount -R ${mnt}`
+        await run`vgchange --config ${lvm_cfg} -an ${vg_tmp}`
+        await run`vgrename --config ${lvm_cfg} ${vg_tmp} vg0`
+        vg_created = false
+      }
     } finally {
       await run`umount -R ${mnt}`.quiet().nothrow()
       await run`umount ${top_mnt}`.quiet().nothrow()
+      if (vg_created) {
+        await run`vgchange --config ${lvm_cfg} -an ${vg_tmp}`.quiet().nothrow()
+      }
       await run`losetup -d ${loop}`.quiet().nothrow()
     }
 

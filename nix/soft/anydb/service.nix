@@ -35,6 +35,8 @@ in {
       TimeoutStopSec = "60s";
       KillMode = "mixed";
       LimitNOFILE = 1048576;
+      LimitMEMLOCK = "infinity";
+      TasksMax = "infinity";
       Environment = ["PATH=/run/current-system/sw/bin:/opt/bin" "RUST_LOG=info"];
       ExecStart = "${bin} --config ${configFile}";
       ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";

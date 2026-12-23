@@ -4,7 +4,9 @@
   host,
   ...
 }: let
-  layout = import ./layout.nix;
+  rawLvSize = host.raw_lv_size or "";
+  rawLv = rawLvSize != "";
+  layout = (import ./layout.nix) rawLv;
   noCow = map (vol: vol.mountpoint) (lib.filter (vol: vol.noCow) layout);
   subvolumes = lib.listToAttrs (map (vol:
     lib.nameValuePair "/${vol.name}" {
@@ -104,4 +106,10 @@ in {
       fi
     done
   '';
+} // lib.optionalAttrs rawLv {
+  services.lvm.enable = true;
+  boot.initrd = {
+    services.lvm.enable = true;
+    kernelModules = ["dm_mod"];
+  };
 }

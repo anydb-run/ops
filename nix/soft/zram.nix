@@ -1,4 +1,4 @@
-{...}: {
+{lib, ...}: {
   zramSwap = {
     enable = true;
     algorithm = "zstd";
@@ -6,9 +6,9 @@
     memoryMax = 8 * 1024 * 1024 * 1024;
   };
 
-  # This profile has compressed swap only.
+  # This profile has compressed swap only; host VM tuning may lower it.
   boot.kernel.sysctl = {
     "vm.page-cluster" = 0;
-    "vm.swappiness" = 100;
+    "vm.swappiness" = lib.mkDefault 100;
   };
 }

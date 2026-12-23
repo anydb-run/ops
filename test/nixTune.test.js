@@ -188,3 +188,85 @@ test('keeps kernel compiler experiments out of the boot profile', async () => {
   expect(variants).toContain('NR_CPUS=64')
   expect(variants).toContain('LTO_CLANG_THIN=y')
 })
+
+test('tunes RPS only on single-queue virtio_net NICs', async () => {
+  const script = (await read('./nix/mod/tune.sh'))
+    .replaceAll('/proc/', './proc/')
+    .replaceAll('/run/', './run/')
+  await sandbox(async (dir) => {
+    const net_dir = join(dir, 'net'),
+      q0_rps = join(net_dir, 'ens18/queues/rx-0/rps_cpus'),
+      q0_cnt = join(net_dir, 'ens18/queues/rx-0/rps_flow_cnt'),
+      mq_rps = join(net_dir, 'enp7s0/queues/rx-0/rps_cpus'),
+      flow_ent = join(dir, 'proc/sys/net/core/rps_sock_flow_entries')
+    write(q0_rps, '0\n')
+    write(q0_cnt, '0\n')
+    write(mq_rps, '0\n')
+    write(join(net_dir, 'enp7s0/queues/rx-1/rps_cpus'), '0\n')
+    write(flow_ent, '0\n')
+    write(join(dir, 'proc/meminfo'), 'MemTotal: 8388608 kB\n')
+    shellRun(
+      `mkdir -p net/ens18/device net/enp7s0/device drv/virtio_net
+       ln -s ../../../drv/virtio_net net/ens18/device/driver
+       ln -s ../../../drv/virtio_net net/enp7s0/device/driver
+       NOFILE=4194304
+       SYS_NET_DIR=./net
+       nproc() { echo 8; }
+       df() { echo 10000M; }
+       ${script}`,
+      dir
+    )
+    expect((await read(q0_rps)).trim()).toBe('ff')
+    expect((await read(q0_cnt)).trim()).toBe('4096')
+    expect((await read(mq_rps)).trim()).toBe('0')
+    expect((await read(flow_ent)).trim()).toBe('32768')
+  })
+})
+
+test('grows LVM raw LV up to RAW_LV_SIZE without undoing manual root shrink', async () => {
+  const script = (await read('./nix/boot/grow.sh')).replaceAll(
+    '/sys/class/block/',
+    './sys/block/'
+  )
+  await sandbox(async (dir) => {
+    write(join(dir, 'sys/block/sda4/partition'), '4\n')
+    write(join(dir, 'sys/block/sda4/start'), '2623488\n')
+    write(join(dir, 'sys/block/sda4/size'), '500000000\n')
+    write(join(dir, 'sys/block/sda/size'), '502623488\n')
+    const runGrow = (cur_raw, cur_root, vg_free) => {
+      write(join(dir, 'calls'), '')
+      shellRun(
+        `RAW_LV_SIZE=50G
+         pvs() { echo '  /dev/sda4'; }
+         readlink() { echo '/dev/sda4'; }
+         lsblk() {
+           if [[ $2 == -nro ]]; then echo 'sda'
+           else echo 'disk gpt'; fi
+         }
+         lvs() {
+           if [[ $* == *anydb_raw* ]]; then echo '${cur_raw}'
+           else echo '${cur_root}'; fi
+         }
+         vgs() { echo '${vg_free}'; }
+         lvextend() { echo "lvextend $*" >> calls; }
+         btrfs() { echo "btrfs $*" >> calls; }
+         pvresize() { echo "pvresize $*" >> calls; }
+         sgdisk() { echo "sgdisk $*" >> calls; }
+         growpart() { echo "growpart $*" >> calls; }
+         ${script}`,
+        dir
+      )
+    }
+    // Initial small image: grow raw to 50G and root to 100%FREE.
+    runGrow('16777216', '2147483648', '107374182400')
+    let calls = await read(join(dir, 'calls'))
+    expect(calls).toContain('lvextend -L 50G /dev/vg0/anydb_raw')
+    expect(calls).toContain('lvextend -l +100%FREE /dev/vg0/root')
+
+    // After manual root shrink (root still >= 16 GiB) and no disk resize: do NOT rebound root!
+    runGrow('53687091200', '107374182400', '53687091200')
+    calls = await read(join(dir, 'calls'))
+    expect(calls).not.toContain('lvextend')
+    expect(calls).toContain('btrfs filesystem resize max /')
+  })
+})

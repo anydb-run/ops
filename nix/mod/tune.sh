@@ -71,9 +71,45 @@ if [[ ! $mem_kb =~ ^[1-9][0-9]{0,15}$ ]] || (( mem_kb < 1024 )); then
 fi
 mem_mb=$(( mem_kb / 1024 ))
 
+# Spread softirq load on single-queue virtio_net NICs across available vCPUs.
+rps_tune() {
+  local sys_net=${SYS_NET_DIR:-/sys/class/net} nic drv rxq_cnt mask_bits mask f
+  [[ -d $sys_net ]] || return 0
+  (( cpus > 1 )) || return 0
+  mask_bits=$(( cpus > 64 ? 64 : cpus ))
+  if (( mask_bits == 64 )); then
+    mask="ffffffff,ffffffff"
+  elif (( mask_bits > 32 )); then
+    mask=$(printf '%x,%08x' $(( (1 << (mask_bits - 32)) - 1 )) 4294967295)
+  else
+    mask=$(printf '%x' $(( (1 << mask_bits) - 1 )))
+  fi
+  for nic in "$sys_net"/*; do
+    [[ -d $nic/device && -L $nic/device/driver ]] || continue
+    [[ $(basename "$nic") != lo ]] || continue
+    drv=$(basename "$(readlink -f "$nic/device/driver")") || continue
+    [[ $drv == virtio_net ]] || continue
+    rxq_cnt=0
+    for f in "$nic"/queues/rx-*; do
+      [[ -d $f ]] && rxq_cnt=$(( rxq_cnt + 1 ))
+    done
+    (( rxq_cnt == 1 )) || continue
+    if [[ -e $nic/queues/rx-0/rps_cpus ]]; then
+      printf '%s\n' "$mask" > "$nic/queues/rx-0/rps_cpus" 2>/dev/null || true
+    fi
+    if [[ -e $nic/queues/rx-0/rps_flow_cnt ]]; then
+      printf '%s\n' "4096" > "$nic/queues/rx-0/rps_flow_cnt" 2>/dev/null || true
+    fi
+    raise net/core/rps_sock_flow_entries 32768
+  done
+}
+
 # Socket limits are ceilings. Keep the kernel's page-size-aware pressure
 # thresholds and initial windows, especially on 16/64 KiB arm64 kernels.
 buf_max=$(clamp $(( mem_mb * 4096 )) 8388608 67108864)
+buf_def=$(clamp "$buf_max" 212992 4194304)
+raise net/core/rmem_default "$buf_def"
+raise net/core/wmem_default "$buf_def"
 raise net/core/rmem_max "$buf_max"
 raise net/core/wmem_max "$buf_max"
 tcp_buffer net/ipv4/tcp_rmem
@@ -81,6 +117,7 @@ tcp_buffer net/ipv4/tcp_wmem
 somax=$(clamp $(( mem_mb * 8 )) 8192 131072)
 raise net/core/somaxconn "$somax"
 raise net/ipv4/tcp_max_syn_backlog "$somax"
+rps_tune
 
 # Keep live conntrack tables intact and bound the average hash chain length.
 if [[ -r /proc/sys/net/netfilter/nf_conntrack_buckets ]] &&

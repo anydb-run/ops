@@ -1,6 +1,8 @@
 {...}: {
   imports = [
     ./sys.nix
+    ./vm.nix
+    ./io.nix
     ./net-tune.nix
     ./tune.nix
     ./gc.nix

@@ -38,6 +38,13 @@ const sshPubAll = async () => {
       ? vpsConfResolve(await import(conf_path))
       : vpsConfResolve()
   },
+  rawLvSizeParse = (val) => {
+    if (val === undefined || val === null || val === '') return ''
+    if (typeof val !== 'string' || !/^[1-9]\d*[GM]$/.test(val)) {
+      throw new Error('Invalid RAW_LV_SIZE: ' + String(val))
+    }
+    return val
+  },
   nixGen = async () => {
     const hosts_path = join(DIR_GEN, 'hosts.json'),
       pub_path = join(DIR_GEN, 'ssh.pub'),
@@ -60,6 +67,7 @@ const sshPubAll = async () => {
         host_obj.ipv6_neighbor_hint = conf[VPS_IPV6_NEIGHBOR_HINT]
       }
       if (conf[VPS_UPLINK]) host_obj.uplink = conf[VPS_UPLINK]
+      if (conf[VPS_RAW_LV_SIZE]) host_obj.raw_lv_size = conf[VPS_RAW_LV_SIZE]
     }
     write(hosts_path, JSON.stringify(host_obj_li, null, 2) + '\n')
     write(pub_path, ssh_pub)
@@ -81,6 +89,7 @@ export const GEN_HOSTS = 0,
   VPS_IPV6_NEIGHBOR_HINT = 10,
   VPS_NTS_EXTENDED_SLEW = 11,
   VPS_IPV6_RECOVERY = 12,
+  VPS_RAW_LV_SIZE = 13,
   vpsConfResolve = (mod = null) => [
     softNameLi(mod?.default || SOFT_BASE_LI),
     mod?.LOCALE || LOCALE,
@@ -94,7 +103,8 @@ export const GEN_HOSTS = 0,
     mod?.UPLINK,
     mod?.IPV6_NEIGHBOR_HINT,
     mod?.NTS_EXTENDED_SLEW === true,
-    mod?.IPV6_RECOVERY === true
+    mod?.IPV6_RECOVERY === true,
+    rawLvSizeParse(mod?.RAW_LV_SIZE)
   ]
 
 export default nixGen
