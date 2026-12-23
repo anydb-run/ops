@@ -163,9 +163,9 @@ export const IMG_ZST = 0,
       p3 = loop + 'p3',
       p4 = loop + 'p4',
       lvm_cfg =
-        'devices { filter = ["a|^' +
+        'devices { filter = [ "a|^' +
         p4 +
-        '$|", "r|.*|"]; use_devicesfile = 0; }',
+        '$|", "r|.*|" ] use_devicesfile = 0 }',
       btrfs_dev = use_raw_lv ? '/dev/' + vg_tmp + '/root' : p4
 
     let vg_created = false
