@@ -1,4 +1,6 @@
-{lib, pkgs, ...}: {
+{config, lib, pkgs, ...}: {
+  environment.systemPackages = with pkgs; [compsize duperemove];
+
   # Leave the early daily GC window to Nix and the build caches.
   services.fstrim.interval = "Mon *-*-* 03:30:00";
 
@@ -38,6 +40,46 @@
       OnCalendar = "Fri *-*-* 03:30:00";
       RandomizedDelaySec = "30min";
       Persistent = true;
+    };
+  };
+
+  systemd.services.disk-compact = {
+    description = "Compact, recompress, and deduplicate Nix store and Btrfs filesystem";
+    unitConfig.ConditionPathIsReadWrite = "/";
+    path = with pkgs; [coreutils util-linux btrfs-progs duperemove compsize config.nix.package systemd];
+    script = builtins.readFile ./disk-compact.sh;
+    serviceConfig = {
+      Type = "oneshot";
+      IOSchedulingClass = "idle";
+      CPUSchedulingPolicy = "idle";
+      TimeoutStartSec = "2h";
+    };
+  };
+
+  systemd.timers.disk-compact = {
+    description = "Weekly Btrfs recompression and deduplication";
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnCalendar = "Sat *-*-* 03:30:00";
+      RandomizedDelaySec = "30min";
+      Persistent = true;
+    };
+  };
+
+  systemd.services.disk-compact-firstboot = {
+    description = "Trigger initial post-install disk compaction once";
+    unitConfig.ConditionPathExists = "!/var/lib/disk-compact.done";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.systemd}/bin/systemctl start --no-block disk-compact.service";
+    };
+  };
+
+  systemd.timers.disk-compact-firstboot = {
+    description = "Run initial disk compaction after first boot";
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnBootSec = "15min";
     };
   };
 }

@@ -203,6 +203,7 @@ describe('host tree and nix config helpers', () => {
     expect(disk_nix).toContain('devices = lib.mkForce ["nodev"];')
     expect(disk_nix).toContain('boot.initrd = lib.mkIf rawLv')
     expect(disk_nix).toContain('services.lvm.enable = lib.mkIf rawLv true;')
+    expect(disk_nix).toContain('configurationLimit = 2;')
     expect(disk_nix).toContain('devices/issue_discards = 1')
     expect(disk_nix).not.toContain('} // lib.optionalAttrs rawLv')
     expect(disk_nix).not.toContain('options = lib.mkForce')
@@ -210,6 +211,14 @@ describe('host tree and nix config helpers', () => {
     expect(disk_nix).not.toContain('"commit=60"')
     expect(disk_nix).not.toContain('chattr +C /mnt/db /tmp /var/lib')
     expect(layout_nix).toContain('"ssd"')
+    expect(layout_nix).toContain('"compress=zstd:6"')
+    expect(gc_nix).toContain('--delete-generations +2')
+    expect(storage_nix).toContain('disk-compact')
+    expect(storage_nix).toContain('duperemove')
+    expect(storage_nix).toContain('compsize')
+    expect(await read(join(DIR_NIX, 'setup/run.js'))).toContain(
+      'disk-compact.service'
+    )
     for (const flag of [
       'IO_URING',
       'BLK_DEV_DM',

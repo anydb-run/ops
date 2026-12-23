@@ -17,7 +17,7 @@ import { hostDeployLi } from '../lib/deploy.js'
 import nixGen from '../lib/gen.js'
 import { hostLiResolve } from '../lib/host.js'
 import { SSH_PUB } from '../lib/path.js'
-import { sshBootId, sshWait } from '../lib/ssh.js'
+import { sshBash, sshBootId, sshWait } from '../lib/ssh.js'
 import { contaboDebianReinstall } from './lib/contabo.js'
 import { ddFlash } from './lib/dd.js'
 import { hostVerify } from './lib/verify.js'
@@ -165,6 +165,15 @@ for (const item of host_li) {
   if (!cli.bootOnly) {
     console.log('==> Deploying full Layer 2 + Layer 3 to ' + name + '...')
     await hostDeployLi([item])
+    console.log(
+      '==> Compacting, recompressing, and deduplicating ' + name + '...'
+    )
+    await sshBash(
+      final_ip,
+      'systemctl start disk-compact.service',
+      port,
+      cli.jump
+    )
     console.log(
       '==> Verifying full system on ' + name + ' (' + final_ip + ')...'
     )

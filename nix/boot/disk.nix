@@ -25,7 +25,7 @@ in {
     grub = {
       enable = true;
       useOSProber = false;
-      configurationLimit = 8;
+      configurationLimit = 2;
       efiSupport = true;
       efiInstallAsRemovable = true;
       devices = lib.mkForce ["nodev"];

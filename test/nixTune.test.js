@@ -305,3 +305,17 @@ test('writes queue-limit attrs before read_ahead_kb for KVM disks and raw AnyDB 
   )
   expect(build).toContain('-l 100%FREE -r 0 -n anydb_raw')
 })
+
+test('disk-compact defragments before duperemove and skips NoCOW dirs', async () => {
+  const script = await read('./nix/mod/disk-compact.sh'),
+    defragIdx = script.indexOf('btrfs filesystem defragment -r -czstd'),
+    dedupIdx = script.indexOf('duperemove -rdh')
+  expect(defragIdx).toBeGreaterThan(-1)
+  expect(dedupIdx).toBeGreaterThan(defragIdx)
+  for (const nocow of ['/tmp', '/var/tmp', '/var/log/journal', '/mnt/db']) {
+    expect(script).not.toContain(' ' + nocow)
+  }
+  expect(script).toContain('--delete-generations +2')
+  expect(script).toContain('nix-store --optimise')
+  expect(script).toContain('compress=zstd:6')
+})

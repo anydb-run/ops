@@ -1,10 +1,19 @@
-{lib, ...}: {
+{config, lib, ...}: {
   nix.gc = {
     automatic = true;
     dates = "daily";
     randomizedDelaySec = "2h";
     options = "--delete-older-than 7d";
     persistent = true;
+  };
+
+  systemd.services.nix-gc = {
+    preStart = ''
+      ${config.nix.package}/bin/nix-env --profile /nix/var/nix/profiles/system --delete-generations +2
+    '';
+    postStop = ''
+      /run/current-system/bin/switch-to-configuration boot || true
+    '';
   };
 
   nix.optimise = {
