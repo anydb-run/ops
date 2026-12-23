@@ -228,7 +228,11 @@ export const SYNC_MISE_CHANGED = 0,
 
     await sshBash(
       ip,
-      'if [ -d /root/.config/jcode ]; then chmod 600 /root/.config/jcode/*.env 2>/dev/null || true; fi',
+      [
+        'if [ -d /root/.config/jcode ]; then chmod 600 /root/.config/jcode/*.env 2>/dev/null || true; fi',
+        'chmod 600 /root/.tinyfish/config.json 2>/dev/null || true',
+        'if [ -d /root/.jcode/bin ]; then chmod 755 /root/.jcode/bin/*.sh 2>/dev/null || true; fi'
+      ].join('\n'),
       port
     )
 
