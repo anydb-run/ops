@@ -104,6 +104,18 @@ rps_tune() {
   done
 }
 
+# Disable read-ahead and entropy sampling on the raw AnyDB LVM volume.
+raw_lv_tune() {
+  local dev=${RAW_LV_DEV:-/dev/vg0/anydb_raw} real dm q
+  [[ -b $dev ]] || return 0
+  real=$(readlink -f "$dev") || return 0
+  dm=$(basename "$real")
+  q=/sys/block/$dm/queue
+  [[ -d $q ]] || return 0
+  printf '0\n' > "$q/read_ahead_kb" 2>/dev/null || true
+  printf '0\n' > "$q/add_random" 2>/dev/null || true
+}
+
 # Socket limits are ceilings. Keep the kernel's page-size-aware pressure
 # thresholds and initial windows, especially on 16/64 KiB arm64 kernels.
 buf_max=$(clamp $(( mem_mb * 4096 )) 8388608 67108864)
@@ -118,6 +130,7 @@ somax=$(clamp $(( mem_mb * 8 )) 8192 131072)
 raise net/core/somaxconn "$somax"
 raise net/ipv4/tcp_max_syn_backlog "$somax"
 rps_tune
+raw_lv_tune
 
 # Keep live conntrack tables intact and bound the average hash chain length.
 if [[ -r /proc/sys/net/netfilter/nf_conntrack_buckets ]] &&
