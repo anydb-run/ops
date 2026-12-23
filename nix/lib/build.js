@@ -1,4 +1,12 @@
-import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import { env, pid } from 'node:process'
 import { HOST_NAME } from 'lib/host/flat.js'
@@ -144,10 +152,10 @@ export const IMG_ZST = 0,
         use_raw_lv ? 4 : 3,
         Math.ceil((bytes * 1.6) / 1073741824) + (use_raw_lv ? 3 : 2)
       ),
-      raw_path = join(IMG_DIR, attr_name + '.raw'),
-      zst_path = raw_path + '.zst',
-      mnt = join(MNT_BASE, attr_name),
-      top_mnt = join(MNT_BASE, attr_name + '-top'),
+      raw_path = join(IMG_DIR, attr_name + '-' + pid + '.raw'),
+      zst_path = join(IMG_DIR, attr_name + '.raw.zst'),
+      mnt = join(MNT_BASE, attr_name + '-' + pid),
+      top_mnt = join(MNT_BASE, attr_name + '-top-' + pid),
       vg_tmp = 'anydb_build_' + pid
 
     await rm(raw_path, { force: true })
@@ -229,6 +237,10 @@ export const IMG_ZST = 0,
       }
 
       await grubCfgVerify(mnt, target_sys)
+      const store_cnt = (await readdir(join(mnt, 'nix/store'))).length
+      if (store_cnt < 10) {
+        throw new Error('Image /nix/store looks empty: count=' + store_cnt)
+      }
 
       if (use_raw_lv) {
         await run`umount -R ${mnt}`
@@ -243,9 +255,15 @@ export const IMG_ZST = 0,
         await run`vgchange --config ${lvm_cfg} -an ${vg_tmp}`.quiet().nothrow()
       }
       await run`losetup -d ${loop}`.quiet().nothrow()
+      await rm(mnt, { recursive: true, force: true }).catch(() => {})
+      await rm(top_mnt, { recursive: true, force: true }).catch(() => {})
     }
 
     await run`zstd -T0 -3 -f --rm ${raw_path} -o ${zst_path}`
+    const zst_size = (await stat(zst_path)).size
+    if (zst_size < 150 * 1048576) {
+      throw new Error('Compressed boot image unexpectedly small: ' + zst_size)
+    }
     const sha256 = await sha256File(zst_path)
     return [zst_path, sha256, zstd_bin, join(busybox_pkg, 'bin/busybox')]
   }
