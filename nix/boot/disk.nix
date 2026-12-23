@@ -99,6 +99,12 @@ in {
     };
   };
 
+  services.lvm.enable = lib.mkIf rawLv true;
+  boot.initrd = lib.mkIf rawLv {
+    services.lvm.enable = true;
+    kernelModules = ["dm_mod"];
+  };
+
   system.activationScripts.setNoCow = ''
     for dir in ${lib.escapeShellArgs noCow}; do
       if ${pkgs.util-linux}/bin/findmnt -rn -M "$dir" -t btrfs >/dev/null; then
@@ -106,10 +112,4 @@ in {
       fi
     done
   '';
-} // lib.optionalAttrs rawLv {
-  services.lvm.enable = true;
-  boot.initrd = {
-    services.lvm.enable = true;
-    kernelModules = ["dm_mod"];
-  };
 }
