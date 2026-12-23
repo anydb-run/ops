@@ -3,6 +3,7 @@ import { EDGE_ONE } from 'conf/site/_.js'
 import { CDN_CLEAN } from 'lib/cdn/provider.js'
 import { open } from 'lib/cloud/aliyun/esa.js'
 import clean from 'lib/cloud/tencent/ssl/clean.js'
+import tencent from 'lib/cloud/tencent/api.js'
 import cleanup from '../cf/ops/src/cert/cdn/cleanup.js'
 import { cleanupConfig } from '../tool/lib/site/cf/secret.js'
 import setup from './certDb.js'
@@ -218,4 +219,15 @@ test('Tencent keeps shared, bound, unexpired and unknown certificates', async ()
     await clean(client, day, { tracked: ['old'], pending: ['old', 'task'] })
   ).toEqual([0, 1, ['old'], null, 4])
   expect(state.deletes).toEqual([])
+})
+
+test('Tencent uses Worker-compatible redirects and never follows a signed redirect', async () => {
+  const client = tencent('demo', 'sample', async (_, options) => {
+    expect(options.redirect).toBe('manual')
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://example.org' }
+    })
+  })
+  await expect(client.DescribeZones({})).rejects.toThrow('DescribeZones failed')
 })
