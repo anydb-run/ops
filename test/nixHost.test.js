@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import read from '@1-/read'
+import write from '@3-/write'
 import CONF_HOST_LI, {
   ANYDB_NET,
   HOST_TREE,
@@ -46,6 +48,7 @@ import nixGen, {
   VPS_NTP_NTS,
   VPS_SOFT,
   VPS_TIMEZONE,
+  vpsConfMapLoad,
   vpsConfResolve
 } from '../nix/lib/gen.js'
 import { sha256Hex, sha256Sri } from '../nix/lib/hash.js'
@@ -55,7 +58,7 @@ import {
   hostLiResolve,
   hostMeshIp
 } from '../nix/lib/host.js'
-import { DIR_CONF_VPS, DIR_DISK, DIR_NIX, VER_PATH } from '../nix/lib/path.js'
+import { DIR_DISK, DIR_NIX, VER_PATH } from '../nix/lib/path.js'
 
 const OPS_ROOT = join(DIR_NIX, '..'),
   SKIP_DIR_SET = new Set(['conf', '.gen', 'node_modules', '.git', '.codegraph'])
@@ -249,12 +252,12 @@ describe('host tree and nix config helpers', () => {
         ['c-us-03', ['anydb/srv']],
         ['n1', ['anydb/compact', 'claude']]
       ])
+    const conf_map = await vpsConfMapLoad()
     for (const host of CONF_HOST_LI) {
       const name = host[HOST_NAME],
-        conf_path = join(DIR_CONF_VPS, name + '.js')
-      expect(existsSync(conf_path)).toBe(true)
-      const id_li = (await import(conf_path)).default,
-        soft_li = softNameLi(id_li),
+        conf = conf_map.get(name)
+      expect(conf, 'missing VPS config for ' + name).toBeDefined()
+      const soft_li = conf[VPS_SOFT],
         extra_li = expected_extra.get(name) || []
       expect(soft_li).toEqual([...base_name_li, ...extra_li])
       for (const soft of soft_li) {
@@ -262,6 +265,32 @@ describe('host tree and nix config helpers', () => {
           has_dir = existsSync(join(DIR_NIX, 'soft', soft, 'default.nix'))
         expect(has_file || has_dir).toBe(true)
       }
+    }
+    expect(conf_map.get('c-us-01')[VPS_IPV6_RECOVERY]).toBe(false)
+    expect(conf_map.get('c-us-02')[VPS_IPV6_RECOVERY]).toBe(false)
+    expect(conf_map.get('c-us-03')[VPS_IPV6_RECOVERY]).toBe(true)
+    expect(conf_map.get('c-us-03')[VPS_IPV6_NEIGHBOR_HINT]).toBeArray()
+    expect(conf_map.get('c-us-01')[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(conf_map.get('c-us-02')[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(conf_map.get('c-us-03')[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(conf_map.get('n1')[VPS_RAW_LV_SIZE]).toBe('')
+    expect(conf_map.get('n1')[VPS_NTS_EXTENDED_SLEW]).toBe(true)
+
+    const tmp_dir = await mkdtemp(join(tmpdir(), 'ops-vps-group-'))
+    try {
+      write(
+        join(tmp_dir, 'a.js'),
+        `export const VPS_LI = ['h1', 'h2'], CONNTRACK_BUCKETS = 1024\nexport const gen = (n) => (n === 'h2' ? { CONNTRACK_BUCKETS: 2048 } : undefined)\n`
+      )
+      const loaded = await vpsConfMapLoad(tmp_dir)
+      expect(loaded.get('h1')[VPS_CONNTRACK_BUCKETS]).toBe(1024)
+      expect(loaded.get('h2')[VPS_CONNTRACK_BUCKETS]).toBe(2048)
+      write(join(tmp_dir, 'b.js'), `export const VPS_LI = ['h2']\n`)
+      await expect(vpsConfMapLoad(tmp_dir)).rejects.toThrow(
+        'Duplicate VPS config for host: h2'
+      )
+    } finally {
+      await rm(tmp_dir, { recursive: true, force: true })
     }
 
     const rust_srv_nix = await read(join(DIR_NIX, 'soft/anydb/service.nix')),

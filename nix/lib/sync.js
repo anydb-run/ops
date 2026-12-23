@@ -8,15 +8,9 @@ import { NVIM_BRANCH, NVIM_GIT, TIDE_MIRROR_GIT } from 'conf/os/REPO.js'
 import { etNodeByName, etNodeLi, etTomlBuild } from 'lib/net/easytier.js'
 import $ from 'lib/zx.js'
 import { anydbCompactNtBuild, anydbPeersEnvBuild } from './anydb.js'
-import { VPS_SOFT, vpsConfResolve } from './gen.js'
+import { VPS_SOFT, vpsConfMapLoad } from './gen.js'
 import { sha256Hex } from './hash.js'
-import {
-  DIR_CONF_DISK,
-  DIR_CONF_VPS,
-  DIR_DISK,
-  SSH_KEY,
-  SSH_PUB
-} from './path.js'
+import { DIR_CONF_DISK, DIR_DISK, SSH_KEY, SSH_PUB } from './path.js'
 import { keyEnsure, scpPut, sshBash, sshOptLi } from './ssh.js'
 
 const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
@@ -153,11 +147,11 @@ const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
   },
   anydbConfSync = async (ip, port, host_name) => {
     if (!host_name) return []
-    const soft_map = new Map()
+    const conf_map = await vpsConfMapLoad(),
+      soft_map = new Map()
     for (const h of CONF_HOST_LI) {
-      const conf_path = join(DIR_CONF_VPS, h[HOST_NAME] + '.js'),
-        mod = existsSync(conf_path) ? await import(conf_path) : null
-      soft_map.set(h[HOST_NAME], vpsConfResolve(mod)[VPS_SOFT])
+      const resolved = conf_map.get(h[HOST_NAME])
+      soft_map.set(h[HOST_NAME], resolved ? resolved[VPS_SOFT] : [])
     }
     const self_soft_li = soft_map.get(host_name) || [],
       has_compact = self_soft_li.includes('anydb/compact'),

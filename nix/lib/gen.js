@@ -32,12 +32,6 @@ const sshPubAll = async () => {
     }
     return [...key_set].join('\n') + '\n'
   },
-  vpsConfLoad = async (host_name) => {
-    const conf_path = join(DIR_CONF_VPS, host_name + '.js')
-    return existsSync(conf_path)
-      ? vpsConfResolve(await import(conf_path))
-      : vpsConfResolve()
-  },
   rawLvSizeParse = (val) => {
     if (val === undefined || val === null || val === '') return ''
     if (typeof val !== 'string' || !/^[1-9]\d*[GM]$/.test(val)) {
@@ -45,13 +39,24 @@ const sshPubAll = async () => {
     }
     return val
   },
+  vpsModHostLi = (file, mod) => {
+    if (!('VPS_LI' in mod)) return [file.slice(0, -3)]
+    if (
+      !Array.isArray(mod.VPS_LI) ||
+      mod.VPS_LI.some((n) => typeof n !== 'string' || !n)
+    ) {
+      throw new Error('Invalid VPS_LI in ' + file)
+    }
+    return mod.VPS_LI
+  },
   nixGen = async () => {
     const hosts_path = join(DIR_GEN, 'hosts.json'),
       pub_path = join(DIR_GEN, 'ssh.pub'),
       host_obj_li = hostGenObjLi(),
-      ssh_pub = await sshPubAll()
+      ssh_pub = await sshPubAll(),
+      conf_map = await vpsConfMapLoad()
     for (const host_obj of host_obj_li) {
-      const conf = await vpsConfLoad(host_obj.name)
+      const conf = conf_map.get(host_obj.name) || vpsConfResolve()
       host_obj.soft = conf[VPS_SOFT]
       host_obj.locale = conf[VPS_LOCALE]
       host_obj.timezone = conf[VPS_TIMEZONE]
@@ -105,6 +110,28 @@ export const GEN_HOSTS = 0,
     mod?.NTS_EXTENDED_SLEW === true,
     mod?.IPV6_RECOVERY === true,
     rawLvSizeParse(mod?.RAW_LV_SIZE)
-  ]
+  ],
+  vpsConfMapLoad = async (dir = DIR_CONF_VPS) => {
+    const map = new Map()
+    if (!existsSync(dir)) return map
+    const file_li = (await readdir(dir))
+      .filter((name) => name.endsWith('.js'))
+      .sort((a, b) => a.localeCompare(b))
+    for (const file of file_li) {
+      const mod = await import(join(dir, file)),
+        name_li = vpsModHostLi(file, mod),
+        has_gen = typeof mod.gen === 'function'
+      for (const name of name_li) {
+        if (map.has(name)) {
+          throw new Error('Duplicate VPS config for host: ' + name)
+        }
+        const extra = has_gen ? mod.gen(name) : null,
+          merged =
+            extra && typeof extra === 'object' ? { ...mod, ...extra } : mod
+        map.set(name, vpsConfResolve(merged))
+      }
+    }
+    return map
+  }
 
 export default nixGen

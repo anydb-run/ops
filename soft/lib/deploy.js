@@ -1,20 +1,16 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import $ from 'lib/zx.js'
-import { VPS_SOFT, vpsConfResolve } from '../../nix/lib/gen.js'
+import { VPS_SOFT, vpsConfMapLoad } from '../../nix/lib/gen.js'
 import { hostGenObjLi } from '../../nix/lib/host.js'
-import { DIR_CONF_VPS } from '../../nix/lib/path.js'
 import { keyEnsure, sshBash, sshOptLi } from '../../nix/lib/ssh.js'
 
 const DEFAULT_BIN_DIR = '/opt/bin',
   shellQuote = (val) => "'" + String(val).replaceAll("'", "'\\''") + "'",
   hostSoftMapLoad = async (host_li) => {
-    const out = new Map()
+    const conf_map = await vpsConfMapLoad(),
+      out = new Map()
     for (const host of host_li) {
-      const conf_path = join(DIR_CONF_VPS, host.name + '.js'),
-        mod = existsSync(conf_path) ? await import(conf_path) : null,
-        resolved = vpsConfResolve(mod)
-      out.set(host.name, resolved[VPS_SOFT])
+      const resolved = conf_map.get(host.name)
+      out.set(host.name, resolved ? resolved[VPS_SOFT] : [])
     }
     return out
   }
