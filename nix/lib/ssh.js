@@ -62,8 +62,8 @@ export const keyEnsure = async () => {
     jump = ''
   ) => {
     const deadline = Date.now() + timeout_sec * 1000
-    await $`ssh-keygen -R ${ip}`.quiet().nothrow()
     while (Date.now() < deadline) {
+      await $`ssh-keygen -R ${ip}`.quiet().nothrow()
       const boot_id = await sshBootId(ip, port, jump)
       if (boot_id && boot_id !== old_boot_id) return true
       await sleep(3000)

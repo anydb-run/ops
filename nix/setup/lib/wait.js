@@ -11,8 +11,8 @@ export const sshWaitOs = async (
 ) => {
   const deadline = Date.now() + timeout_sec * 1000,
     probe = '. /etc/os-release 2>/dev/null && printf \'%s\' "${ID:-}"'
-  await $`ssh-keygen -R ${ip}`.quiet().nothrow()
   while (Date.now() < deadline) {
+    await $`ssh-keygen -R ${ip}`.quiet().nothrow()
     const res = await sshBash(ip, probe, port, true, jump)
     if (res.exitCode === 0 && res.stdout.trim() === os_id) return true
     await sleep(5000)

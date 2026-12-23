@@ -280,14 +280,19 @@ describe('host tree and nix config helpers', () => {
     try {
       write(
         join(tmp_dir, 'a.js'),
-        `export const VPS_LI = ['h1', 'h2'], CONNTRACK_BUCKETS = 1024\nexport const gen = (n) => (n === 'h2' ? { CONNTRACK_BUCKETS: 2048 } : undefined)\n`
+        `export default [1, 2].map((id) => ({ name: 'h' + id, conntrack_buckets: id === 2 ? 2048 : 1024 }))\n`
       )
       const loaded = await vpsConfMapLoad(tmp_dir)
       expect(loaded.get('h1')[VPS_CONNTRACK_BUCKETS]).toBe(1024)
       expect(loaded.get('h2')[VPS_CONNTRACK_BUCKETS]).toBe(2048)
-      write(join(tmp_dir, 'b.js'), `export const VPS_LI = ['h2']\n`)
+      write(join(tmp_dir, 'b.js'), `export default [{ name: 'h2' }]\n`)
       await expect(vpsConfMapLoad(tmp_dir)).rejects.toThrow(
         'Duplicate VPS config for host: h2'
+      )
+      await rm(join(tmp_dir, 'b.js'))
+      write(join(tmp_dir, 'c.js'), `export default {}\n`)
+      await expect(vpsConfMapLoad(tmp_dir)).rejects.toThrow(
+        'Invalid VPS config array in c.js'
       )
     } finally {
       await rm(tmp_dir, { recursive: true, force: true })
@@ -330,11 +335,11 @@ describe('host tree and nix config helpers', () => {
     expect(def_conf[VPS_NTS_EXTENDED_SLEW]).toBe(false)
     expect(def_conf[VPS_NTS_PREFER_IPV4]).toBe(false)
     expect(def_conf[VPS_RAW_LV_SIZE]).toBe('')
-    expect(vpsConfResolve({ RAW_LV_SIZE: '50G' })[VPS_RAW_LV_SIZE]).toBe('50G')
-    expect(() => vpsConfResolve({ RAW_LV_SIZE: '50g' })).toThrow(
+    expect(vpsConfResolve({ raw_lv_size: '50G' })[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(() => vpsConfResolve({ raw_lv_size: '50g' })).toThrow(
       'Invalid RAW_LV_SIZE'
     )
-    expect(() => vpsConfResolve({ RAW_LV_SIZE: '0G' })).toThrow(
+    expect(() => vpsConfResolve({ raw_lv_size: '0G' })).toThrow(
       'Invalid RAW_LV_SIZE'
     )
     expect(def_conf[VPS_SOFT]).toEqual(base_name_li)
@@ -345,22 +350,22 @@ describe('host tree and nix config helpers', () => {
     expect(def_conf[VPS_NTP_NTS]).toEqual([])
 
     const ov_conf = vpsConfResolve({
-      default: SOFT_BASE_LI.slice(0, 2),
-      LOCALE: 'en_US.UTF-8',
-      TIMEZONE: 'UTC',
-      DNS_V4_LI: ['1.1.1.1'],
-      DNS_V6_LI: ['2606:4700:4700::1111'],
-      NTP_NTS_LI: ['time.cloudflare.com'],
-      GUEST_KERNEL: true,
-      IPV6_NEIGHBOR_HINT: ['02:00:00:00:00:01', '02:00:00:00:00:03'],
-      UPLINK: 'ens3',
-      CONNTRACK_BUCKETS: 131072,
-      NTS_EXTENDED_SLEW: true,
-      NTS_PREFER_IPV4: true
+      soft: SOFT_BASE_LI.slice(0, 2),
+      locale: 'en_US.UTF-8',
+      timezone: 'UTC',
+      dns_v4: ['1.1.1.1'],
+      dns_v6: ['2606:4700:4700::1111'],
+      ntp_nts: ['time.cloudflare.com'],
+      guest_kernel: true,
+      ipv6_neighbor_hint: ['02:00:00:00:00:01', '02:00:00:00:00:03'],
+      uplink: 'ens3',
+      conntrack_buckets: 131072,
+      nts_extended_slew: true,
+      nts_prefer_ipv4: true
     })
     expect(ov_conf[VPS_SOFT]).toEqual(base_name_li.slice(0, 2))
     expect(ov_conf[VPS_IPV6_RECOVERY]).toBe(false)
-    expect(vpsConfResolve({ IPV6_RECOVERY: true })[VPS_IPV6_RECOVERY]).toBe(
+    expect(vpsConfResolve({ ipv6_recovery: true })[VPS_IPV6_RECOVERY]).toBe(
       true
     )
     expect(ov_conf[VPS_IPV6_NEIGHBOR_HINT]).toEqual([

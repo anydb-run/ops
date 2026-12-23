@@ -39,16 +39,6 @@ const sshPubAll = async () => {
     }
     return val
   },
-  vpsModHostLi = (file, mod) => {
-    if (!('VPS_LI' in mod)) return [file.slice(0, -3)]
-    if (
-      !Array.isArray(mod.VPS_LI) ||
-      mod.VPS_LI.some((n) => typeof n !== 'string' || !n)
-    ) {
-      throw new Error('Invalid VPS_LI in ' + file)
-    }
-    return mod.VPS_LI
-  },
   nixGen = async () => {
     const hosts_path = join(DIR_GEN, 'hosts.json'),
       pub_path = join(DIR_GEN, 'ssh.pub'),
@@ -95,21 +85,21 @@ export const GEN_HOSTS = 0,
   VPS_NTS_EXTENDED_SLEW = 11,
   VPS_IPV6_RECOVERY = 12,
   VPS_RAW_LV_SIZE = 13,
-  vpsConfResolve = (mod = null) => [
-    softNameLi(mod?.default || SOFT_BASE_LI),
-    mod?.LOCALE || LOCALE,
-    mod?.TIMEZONE || TIMEZONE,
-    mod?.DNS_V4_LI || DNS_V4_LI,
-    mod?.DNS_V6_LI || DNS_V6_LI,
-    mod?.NTP_NTS_LI || NTP_NTS_LI,
-    mod?.GUEST_KERNEL === true,
-    mod?.CONNTRACK_BUCKETS ?? 0,
-    mod?.NTS_PREFER_IPV4 === true,
-    mod?.UPLINK,
-    mod?.IPV6_NEIGHBOR_HINT,
-    mod?.NTS_EXTENDED_SLEW === true,
-    mod?.IPV6_RECOVERY === true,
-    rawLvSizeParse(mod?.RAW_LV_SIZE)
+  vpsConfResolve = (cfg = null) => [
+    softNameLi(cfg?.soft || SOFT_BASE_LI),
+    cfg?.locale || LOCALE,
+    cfg?.timezone || TIMEZONE,
+    cfg?.dns_v4 || DNS_V4_LI,
+    cfg?.dns_v6 || DNS_V6_LI,
+    cfg?.ntp_nts || NTP_NTS_LI,
+    cfg?.guest_kernel === true,
+    cfg?.conntrack_buckets ?? 0,
+    cfg?.nts_prefer_ipv4 === true,
+    cfg?.uplink,
+    cfg?.ipv6_neighbor_hint,
+    cfg?.nts_extended_slew === true,
+    cfg?.ipv6_recovery === true,
+    rawLvSizeParse(cfg?.raw_lv_size)
   ],
   vpsConfMapLoad = async (dir = DIR_CONF_VPS) => {
     const map = new Map()
@@ -119,16 +109,18 @@ export const GEN_HOSTS = 0,
       .sort((a, b) => a.localeCompare(b))
     for (const file of file_li) {
       const mod = await import(join(dir, file)),
-        name_li = vpsModHostLi(file, mod),
-        has_gen = typeof mod.gen === 'function'
-      for (const name of name_li) {
-        if (map.has(name)) {
-          throw new Error('Duplicate VPS config for host: ' + name)
+        item_li = mod.default
+      if (!Array.isArray(item_li)) {
+        throw new Error('Invalid VPS config array in ' + file)
+      }
+      for (const item of item_li) {
+        if (typeof item?.name !== 'string' || !item.name) {
+          throw new Error('Missing VPS host name in ' + file)
         }
-        const extra = has_gen ? mod.gen(name) : null,
-          merged =
-            extra && typeof extra === 'object' ? { ...mod, ...extra } : mod
-        map.set(name, vpsConfResolve(merged))
+        if (map.has(item.name)) {
+          throw new Error('Duplicate VPS config for host: ' + item.name)
+        }
+        map.set(item.name, vpsConfResolve(item))
       }
     }
     return map
