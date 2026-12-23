@@ -53,6 +53,7 @@ in {
     enableIPv6 = true;
     tempAddresses = "disabled";
     nameservers = dnsAll;
+    resolvconf.enable = false;
     extraHosts = extraHostsLines;
     firewall = {
       enable = true;
@@ -63,6 +64,12 @@ in {
   # Write the public DNS list straight to /etc/resolv.conf instead of running
   # the systemd-resolved stub and cache on 127.0.0.53.
   services.resolved.enable = lib.mkForce false;
+
+  environment.etc."resolv.conf".text = ''
+    # Alibaba, Cloudflare, Google and Tencent public DNS.
+    ${lib.concatMapStringsSep "\n" (ip: "nameserver " + ip) dnsAll}
+    options edns0
+  '';
 
   systemd.network = {
     enable = true;
