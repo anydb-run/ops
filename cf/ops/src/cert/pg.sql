@@ -253,6 +253,7 @@ BEGIN
     DELETE FROM cert.task_retry r USING cert.cdn_job j,cert.task_type t
       WHERE j.state=2 AND r.subject_id=j.cdn_id AND r.task_type_id=t.id AND t.name='cdn_sync';
     DELETE FROM cert.cdn_job WHERE state=2;
+    ALTER TABLE cert.cdn_job DROP CONSTRAINT IF EXISTS cdn_job_state_check;
     ALTER TABLE cert.cdn_job DROP COLUMN state;
   END IF;
 END $$;
