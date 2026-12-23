@@ -35,19 +35,13 @@ const siteReady = async (call, req, domain, apply) => {
     )
   },
   certCheck = async (call, site_id, name_li) => {
-    const row_li = await certList(call, site_id)
-    if (
-      !name_li.every((name) =>
-        row_li.some(
-          (row) =>
-            ['OK', 'Expiring', 'Issued'].includes(row.Status) &&
-            [row.CommonName, ...(row.SAN ?? '').split(',')]
-              .map(domainClean)
-              .includes(name)
-        )
-      )
-    )
-      throw new Error('Waiting for Worker certificate sync')
+    const missing = new Set(name_li)
+    for await (const page of certList(call, site_id)) {
+      for (const [, , , , , names] of page)
+        for (const name of names) missing.delete(name)
+      if (!missing.size) return
+    }
+    if (missing.size) throw new Error('Waiting for Worker certificate sync')
   }
 
 export default async (domain, acct, name_li, source, req, apply) => {

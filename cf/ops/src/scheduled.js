@@ -10,6 +10,14 @@ const monitorRun = async (scheduled_time, sql) => {
     const { cdnCronLazy } = await import('./cert/cdn/cron.js')
     return await cdnCronLazy(scheduled_time, sql)
   },
+  cleanupRun = async (time, secret, sql) => {
+    try {
+      const { default: cleanup } = await import('./cert/cdn/cleanup.js')
+      await cleanup(sql, time, secret ? JSON.parse(secret) : [[], []])
+    } catch {
+      throw Error('Certificate cleanup failed')
+    }
+  },
   flatRun = async (sql) => {
     const { flatTick } = await import('./flat/cron.js')
     await flatTick(sql)
@@ -30,7 +38,10 @@ export default async (controller, env, ctx) => {
         ['cert', certRun(scheduled_time, env.CF_SAAS, ctx, sql)],
         ['cdn', cdnRun(scheduled_time, sql)],
         ['dns', dnsRun(min, sql)],
-        ['flat', flatRun(sql)]
+        ['flat', flatRun(sql)],
+        ...(min % 1440 === 17 || (env.CERT_CLEAN && min % 5 === 0)
+          ? [['cleanup', cleanupRun(scheduled_time, env.CERT_CLEAN, sql)]]
+          : [])
       ],
       res_li = await Promise.allSettled(task_li.map(([, p]) => p))
     res_li.forEach((res, idx) => {

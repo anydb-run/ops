@@ -35,7 +35,7 @@ export const cdnCronTick = async (sql, domains, min) => {
           )
             await taskClear(sql, task_type_id, cdn_id)
         } else {
-          await provider[CDN_CLEAN](min * 60000)
+          await provider[CDN_CLEAN](min * 60000, { domain })
           if (
             await pgOne(
               sql,

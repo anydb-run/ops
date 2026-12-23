@@ -120,12 +120,12 @@ describe('aliyun ACS3 signer and DNS challenge', () => {
 
 describe('aliyun CDN sync and CAS cleanup', () => {
   test('tolerates NoHttpsDomain error', async () => {
-    const res = await aliCdnHttpsLi(async () => {
+    const res = aliCdnHttpsLi(async () => {
       const err = new Error('no https')
       err.code = 'NoHttpsDomain'
       throw err
     })
-    expect(res).toEqual([])
+    expect((await res.next()).done).toBe(true)
   })
 
   test('skips identical cert, binds updated domain, unbinds expired unmanaged domain', async () => {

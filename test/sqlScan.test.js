@@ -98,13 +98,17 @@ describe('workerBundle', () => {
       expect(file_li.length).toBeGreaterThanOrEqual(4)
       expect(Buffer.byteLength(entry_code, 'utf8')).toBeLessThan(1024)
       expect(res[BUNDLE_BYTES]).toBeLessThan(85 * 1024)
-      // Includes the lazy managed-certificate task and its Cloudflare API client.
-      expect(res[BUNDLE_GZIP]).toBeLessThan(36 * 1024)
+      // Account for the lazy certificate inventory and cleanup chunks separately.
+      const cleanup =
+        /DeleteCertificate|ListCertificates|ListUserCertificateOrder|cert\.edge_claim|Incomplete certificate list/
+      expect(entry_code).not.toMatch(cleanup)
+      let cleanup_bytes = 0
       for (const rel of file_li) {
         const code = await readFile(join(dist_path, rel), 'utf8'),
           ext_li = [...code.matchAll(/from\s*["']([^"']+)["']/g)].map(
             (m) => m[1]
           )
+        if (cleanup.test(code)) cleanup_bytes += Bun.gzipSync(code).length
         ext_li.forEach((spec) => {
           expect(
             spec.startsWith('./') ||
@@ -117,6 +121,9 @@ describe('workerBundle', () => {
         expect(code.includes('CREATE TABLE')).toBe(false)
         expect(code.includes('CREATE TRIGGER')).toBe(false)
       }
+      expect(cleanup_bytes).toBeGreaterThan(0)
+      expect(cleanup_bytes).toBeLessThan(6 * 1024)
+      expect(res[BUNDLE_GZIP] - cleanup_bytes).toBeLessThan(36 * 1024)
     } finally {
       await rm(dist_path, { recursive: true, force: true })
     }

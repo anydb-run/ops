@@ -50,6 +50,7 @@ export const BUNDLE_ENTRY = 0,
       format: 'esm',
       splitting: true,
       minify: true,
+      conditions: ['workerd', 'worker'],
       external: ['cloudflare:*', 'node:*'],
       plugins: [NODE_PREFIX_PLUGIN]
     })
