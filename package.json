@@ -7,6 +7,7 @@
   ],
   "scripts": {
     "prepare": "bun ./tool/hookInstall.js",
+    "sync": "bun ./sync.js",
     "lint": "oxlint .",
     "knip": "knip",
     "test": "bun test"
