@@ -248,7 +248,19 @@ export const IMG_ZST = 0,
       if (use_raw_lv) {
         await run`umount -R ${mnt}`
         await run`vgchange --config ${lvm_cfg} -an ${vg_tmp}`
-        await run`vgrename --config ${lvm_cfg} ${vg_tmp} vg0`
+        const tmp_dev = join(IMG_DIR, 'lvm-dev-' + pid),
+          rename_cfg =
+            'devices { dir = "' +
+            tmp_dev +
+            '" filter = [ "a|^' +
+            p4 +
+            '$|", "r|.*|" ] use_devicesfile = 0 }'
+        await mkdir(tmp_dev, { recursive: true, mode: 0o700 })
+        try {
+          await run`vgrename --config ${rename_cfg} ${vg_tmp} vg0`
+        } finally {
+          await rm(tmp_dev, { recursive: true, force: true }).catch(() => {})
+        }
         vg_created = false
       }
     } finally {
