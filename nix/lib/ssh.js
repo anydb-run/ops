@@ -41,8 +41,9 @@ export const keyEnsure = async () => {
   },
   scpPut = async (local_path, ip, remote_path, port = 22, jump = '') => {
     await keyEnsure()
-    const opt_li = sshOptLi(jump)
-    await $`scp -P ${port} ${opt_li} ${local_path} ${'root@' + ip + ':' + remote_path}`
+    const opt_li = sshOptLi(jump),
+      scp_ip = ip.includes(':') && !ip.startsWith('[') ? '[' + ip + ']' : ip
+    await $`scp -P ${port} ${opt_li} ${local_path} ${'root@' + scp_ip + ':' + remote_path}`
   },
   sshBootId = async (ip, port = 22, jump = '') => {
     const res = await sshBash(

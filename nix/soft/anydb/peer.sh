@@ -1,27 +1,69 @@
-# Replace only our filter chain, in one transaction per address family.
+# Atomically replace AnyDB peer IPv4/IPv6 named sets via nftables.
 set -euo pipefail
 set -f
 
-apply() {
-  local cmd=$1 peers=$2 ip port proto
-  {
-    echo '*filter'
-    echo ':ANYDB_PEERS - [0:0]'
-    for ip in $peers; do
-      [[ $ip =~ ^[0-9a-fA-F:.]+$ ]] || exit 1
-      for port in ${PORTS:-}; do
-        [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || exit 1
-        for proto in tcp udp; do
-          echo "-A ANYDB_PEERS -s $ip -p $proto --dport $port -j ACCEPT"
-        done
-      done
-    done
-    echo COMMIT
-  } | "$cmd-restore" --wait 5 --noflush
-  if [[ -n $peers ]] && ! "$cmd" -w 5 -C INPUT -j ANYDB_PEERS 2>/dev/null; then
-    "$cmd" -w 5 -I INPUT -j ANYDB_PEERS
-  fi
+format_set_elems() {
+  local kind=$1 items=$2 item out=""
+  for item in $items; do
+    case $kind in
+      v4)
+        [[ $item =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || exit 1
+        ;;
+      v6)
+        [[ $item == *:* && $item =~ ^[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]] || exit 1
+        ;;
+      port)
+        [[ $item =~ ^[1-9][0-9]{0,4}$ ]] && (( item <= 65535 )) || exit 1
+        ;;
+      *)
+        exit 1
+        ;;
+    esac
+    if [[ -n $out ]]; then
+      out+=", $item"
+    else
+      out=$item
+    fi
+  done
+  printf '%s' "$out"
 }
 
-apply iptables "${PEERS_V4:-}"
-apply ip6tables "${PEERS_V6:-}"
+v4_elems=$(format_set_elems v4 "${PEERS_V4:-}")
+v6_elems=$(format_set_elems v6 "${PEERS_V6:-}")
+port_elems=$(format_set_elems port "${PORTS:-}")
+
+{
+  echo 'table inet anydb_peers'
+  echo 'delete table inet anydb_peers'
+  echo 'table inet anydb_peers {'
+  echo '  set peers_v4 {'
+  echo '    type ipv4_addr'
+  echo '    flags interval'
+  echo '    auto-merge'
+  if [[ -n $v4_elems ]]; then
+    echo "    elements = { $v4_elems }"
+  fi
+  echo '  }'
+  echo '  set peers_v6 {'
+  echo '    type ipv6_addr'
+  echo '    flags interval'
+  echo '    auto-merge'
+  if [[ -n $v6_elems ]]; then
+    echo "    elements = { $v6_elems }"
+  fi
+  echo '  }'
+  echo '  set ports {'
+  echo '    type inet_service'
+  if [[ -n $port_elems ]]; then
+    echo "    elements = { $port_elems }"
+  fi
+  echo '  }'
+  echo '  chain input {'
+  echo '    type filter hook input priority filter - 10; policy accept;'
+  echo '    ip saddr @peers_v4 tcp dport @ports meta mark set 0x616e6462 accept'
+  echo '    ip saddr @peers_v4 udp dport @ports meta mark set 0x616e6462 accept'
+  echo '    ip6 saddr @peers_v6 tcp dport @ports meta mark set 0x616e6462 accept'
+  echo '    ip6 saddr @peers_v6 udp dport @ports meta mark set 0x616e6462 accept'
+  echo '  }'
+  echo '}'
+} | nft -f -

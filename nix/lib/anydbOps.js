@@ -4,6 +4,7 @@ import {
   ARCH_X64,
   HOST_ARCH,
   HOST_IPV4,
+  HOST_IPV6,
   HOST_NAME,
   HOST_PORT
 } from 'lib/host/flat.js'
@@ -18,8 +19,6 @@ const ELF_MACHINE_X64 = 62,
     [ARCH_ARM64, 'aarch64']
   ]),
   UNIT_DEFAULT = 'anydbd',
-  sshHostIp = (host, use_mesh) =>
-    (use_mesh && hostMeshIp(host[HOST_NAME])) || host[HOST_IPV4],
   jumpFor = (ip, jump) => {
     if (!jump) return ''
     const host = jump.includes('@') ? jump.split('@').at(-1) : jump
@@ -96,7 +95,11 @@ const ELF_MACHINE_X64 = 62,
     }
   }
 
-export const elfArchRead = (buf) => {
+export const sshHostIp = (host, use_mesh = false, mesh_lookup = hostMeshIp) =>
+    (use_mesh && mesh_lookup(host[HOST_NAME])) ||
+    host[HOST_IPV4] ||
+    host[HOST_IPV6],
+  elfArchRead = (buf) => {
     if (
       !buf ||
       buf.length < 20 ||
