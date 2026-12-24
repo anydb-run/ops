@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# 并行 ssh: ./pssh.sh rustup update
-# 默认在 c1 c2 c3 n1 上并行执行, 可用 HOSTS 环境变量覆盖
+
 set -uo pipefail
 DIR=$(realpath "$0") && DIR=${DIR%/*}
 cd "$DIR"
 
-HOSTS=${HOSTS:-"c1 c2 c3 n1"}
+HOSTS=${HOSTS:-"c1 c2 c3 n1 pj"}
 cmd="$*"
 if [ -z "$cmd" ]; then
   echo "usage: $0 <command...>" >&2
