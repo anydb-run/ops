@@ -21,7 +21,7 @@ if (!site) throw Error('Expected a configured publishing site')
 
 const [, cdn] = site,
   site_li = await load(),
-  db = open()
+  db = await open()
 try {
   const age = force ? 0 : IDLE_DAYS * MIN_PER_DAY
   for (const name of [host, cdn]) {

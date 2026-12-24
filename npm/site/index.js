@@ -85,7 +85,7 @@ export default async (dir, expected) => {
       cdn,
       phase.bind(null, S3)
     ),
-    pool = open()
+    pool = await open()
   console.log('正在发布 ' + host)
   try {
     const output = await prepare(pool, root, cdn, phase)

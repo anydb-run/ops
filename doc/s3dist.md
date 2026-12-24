@@ -45,6 +45,7 @@
 ## 数据库结构
 
 - 独立数据库 `s3dist`，按[建表指南](../skill/sql.md)组织外键和索引。表结构见 [pg.sql](../npm/site/pg.sql)。
+- [连接配置](../npm/site/db.js)读取私有配置 `cloud/tidb/pg/s3dist.js`。配置带 `ssh` 主机名时，先用 `ssh -N -L` 建立本地转发再连接，关闭连接或进程退出时结束隧道；直连数据库网关可达的环境省略该字段。
 - `site` 按站点配置标识唯一，`bucket` 按存储提供方和桶的稳定标识唯一。多个站点可以共用同一资源桶。
 - `release.site_id` 引用 `site`。资源桶和页面桶分别通过 `asset_bucket_id` 和 `page_bucket_id` 引用 `bucket`。生效版本保存文件数和 8 KiB 分组摘要。用 `(site_id, active)` 唯一约束限制每站点最多一份生效清单和一份发布中清单。
 - 内容摘要由 MIME、一个零字节和文件内容计算 SHA3-256。对象、清单和刷新队列都用 32 字节的 `bytea` 存储摘要。仅在 JSON 和 HTTP 头中转成 Base64。整站摘要同样采用 32 字节二进制存储。
