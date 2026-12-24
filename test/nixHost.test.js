@@ -175,6 +175,7 @@ describe('host tree and nix config helpers', () => {
     expect(compact_nt).toContain('max_job_cnt: 4')
     expect(compact_nt).toContain('bottommost_level: 6')
     expect(node_nt).not.toContain('10.88.')
+    expect(srv0_nt).toContain('admin_uds: /run/anydb/admin.sock')
     expect(srv0_nt).toContain('path: /dev/anydb/raw0')
     expect(srv0_nt).toContain('path: /dev/anydb/raw1')
     expect(srv0_nt).toContain('ec_k: 4')

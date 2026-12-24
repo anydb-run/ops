@@ -188,6 +188,7 @@ export const formatHostPort = (ip, port) => {
         'node_id: ' + node_id,
         'data_dir: /var/lib/anydb/srv',
         'uds_dir: /run/anydb',
+        'admin_uds: /run/anydb/admin.sock',
         'conf_dir: /etc/anydb',
         'admin_listen: 127.0.0.1:9100',
         // Reserve CPU 0 for kernel/NIC softirq, pin worker cores separately.
