@@ -84,7 +84,7 @@
       hosts
     );
 
-    packages = forLinux (pkgs: (import ./kernel/variants.nix { inherit pkgs; }) // {
+    packages = forLinux (pkgs: (import ./kernel/variant_li.nix { inherit pkgs; }) // {
       guest-kernel = import ./kernel { inherit pkgs; };
       grub2 = pkgs.grub2;
       static-zstd = pkgs.pkgsStatic.zstd;

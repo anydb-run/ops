@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { phaseRead, siteRules } from './rules.js'
+import { phaseRead, siteRules } from './rule_li.js'
 
 const LIMIT = 4096,
   ORDER = [

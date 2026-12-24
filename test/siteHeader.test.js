@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { rules } from '../tool/lib/site/eo/rules.js'
-import { siteRules } from '../tool/lib/site/cf/rules.js'
+import { rules } from '../tool/lib/site/eo/rule_li.js'
+import { siteRules } from '../tool/lib/site/cf/rule_li.js'
 import esaHeader from 'lib/cloud/aliyun/esa/header.js'
 
 const eoActions = (asset) => {

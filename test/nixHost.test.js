@@ -606,7 +606,7 @@ describe('host tree and nix config helpers', () => {
             if (full.startsWith(DIR_NIX)) {
               // The public GCC CPU name ends with a private host's short name.
               const public_text =
-                full === join(DIR_NIX, 'kernel/variants.nix')
+                full === join(DIR_NIX, 'kernel/variant_li.nix')
                   ? text.replaceAll('"neoverse-n1"', '""')
                   : text
               for (const literal of forbidden_li) {

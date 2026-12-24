@@ -4,7 +4,7 @@ import {
   phasePlan,
   siteRules,
   zoneSettingsSync
-} from '../tool/lib/site/cf/rules.js'
+} from '../tool/lib/site/cf/rule_li.js'
 import {
   hostnamePlan,
   hostnameCheck

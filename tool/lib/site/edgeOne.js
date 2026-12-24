@@ -105,7 +105,7 @@ export const edgeHost = async (
   }
   const sync = async (target) => {
     if (target && (entry || origin === new URL(endpoint).hostname)) {
-      const { default: configure } = await import('./eo/rules.js')
+      const { default: configure } = await import('./eo/rule_li.js')
       await configure(client, ZoneId, name, name !== zone, apply, entry)
     }
     return target

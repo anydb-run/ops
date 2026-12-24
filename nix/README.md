@@ -35,7 +35,7 @@
 
 ### 内核编译对照
 
-[独立构建](./kernel/variants.nix)只生成测试包，不改启动配置。在对应架构的 Linux 上进入本目录，按需执行其中一行。每个版本都从同一基线派生，禁止混用内核与模块。
+[独立构建](./kernel/variant_li.nix)只生成测试包，不改启动配置。在对应架构的 Linux 上进入本目录，按需执行其中一行。每个版本都从同一基线派生，禁止混用内核与模块。
 
 ```sh
 nix build .#guest-kernel --out-link baseline

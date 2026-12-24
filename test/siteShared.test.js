@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { compile, zonePlan } from '../tool/lib/site/cf/shared.js'
-import { siteRules } from '../tool/lib/site/cf/rules.js'
-import { rules } from '../tool/lib/site/eo/rules.js'
+import { siteRules } from '../tool/lib/site/cf/rule_li.js'
+import { rules } from '../tool/lib/site/eo/rule_li.js'
 import { originHost } from '../tool/lib/site/edgeOne.js'
 import { bucketName } from 'conf/site/_/base.js'
 

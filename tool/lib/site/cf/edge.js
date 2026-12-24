@@ -1,7 +1,7 @@
 import { zoneOpen } from 'lib/cloud/cloudflare/zone.js'
 import { configLoad } from 'lib/conf.js'
 import { zonePlan, zoneSites } from './shared.js'
-import { zoneSettingsSync } from './rules.js'
+import { zoneSettingsSync } from './rule_li.js'
 
 export const cloudOpen = async (file) => {
   const { CNAME_LABEL, SMART_TIERED_CACHE } = await configLoad(file),

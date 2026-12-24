@@ -70,6 +70,7 @@
 
 - 极简语义：用简短明确的词（如 `rm` 代替 `remove`/`delete`），禁止无意义单字母（循环下标等惯例除外）和过度缩写
 - 词序与前缀：文件名与函数名采用名词在前、动词在后（如 `userSet.js`、`userSet`，不写 `setUser`）；去掉无意义的 `get`/`do` 前缀（如 `cookieByHeader`，不写 `getCookie`）
+- 文件名禁用英文复数；列表或集合文件使用单数或 `_li` 后缀（如 `file_li.js`、`rule_li.js`）
 - 命名风格：
   - 变量：`snake_case`（如 `user_auth_token`）；禁用英文复数，如果是列表，统一加 `_li` 后缀（如 `user_li`、`cmd_li`）
   - 函数与回调参数：`camelCase`（如 `readmeSync`、`onChange`）

@@ -175,13 +175,13 @@ test('only probes an unresolved router on the configured uplink', async () => {
 test('keeps kernel compiler experiments out of the boot profile', async () => {
   const boot = await read('./nix/boot/default.nix'),
     flake = await read('./nix/flake.nix'),
-    variants = await read('./nix/kernel/variants.nix')
+    variants = await read('./nix/kernel/variant_li.nix')
   expect(boot).toContain(
     'linuxPackagesFor (import ../kernel { inherit pkgs; })'
   )
-  expect(boot).not.toContain('variants.nix')
+  expect(boot).not.toContain('variant_li.nix')
   expect(flake).toContain('guest-kernel = import ./kernel { inherit pkgs; }')
-  expect(flake).toContain('import ./kernel/variants.nix')
+  expect(flake).toContain('import ./kernel/variant_li.nix')
   for (const name of ['tuned', 'cpu64', 'thinlto']) {
     expect(variants).toContain('guest-kernel-' + name + ' =')
   }
