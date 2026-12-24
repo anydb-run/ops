@@ -104,17 +104,19 @@ rps_tune() {
   done
 }
 
-# Disable read-ahead and entropy sampling on the raw AnyDB LVM volume.
+# Disable read-ahead and entropy sampling on raw AnyDB LVM volumes.
 raw_lv_tune() {
-  local dev=${RAW_LV_DEV:-/dev/vg0/anydb_raw} real dm q
-  [[ -b $dev ]] || return 0
-  real=$(readlink -f "$dev") || return 0
-  dm=$(basename "$real")
-  q=/sys/block/$dm/queue
-  [[ -d $q ]] || return 0
-  # Write add_random before read_ahead_kb; committing queue limits on Linux 6.12+ resets bdi read-ahead.
-  printf '0\n' > "$q/add_random" 2>/dev/null || true
-  printf '0\n' > "$q/read_ahead_kb" 2>/dev/null || true
+  local dev real dm q
+  for dev in ${RAW_LV_DEV:-/dev/vg0/anydb_raw /dev/vg0/anydb_raw[0-9]}; do
+    [[ -b $dev ]] || continue
+    real=$(readlink -f "$dev") || continue
+    dm=$(basename "$real")
+    q=/sys/block/$dm/queue
+    [[ -d $q ]] || continue
+    # Write add_random before read_ahead_kb; committing queue limits on Linux 6.12+ resets bdi read-ahead.
+    printf '0\n' > "$q/add_random" 2>/dev/null || true
+    printf '0\n' > "$q/read_ahead_kb" 2>/dev/null || true
+  done
 }
 
 # Socket limits are ceilings. Keep the kernel's page-size-aware pressure

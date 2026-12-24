@@ -47,7 +47,7 @@ if [[ -z ${RAW_LV_SIZE:-} ]]; then
   exit 0
 fi
 
-# LVM2 linear VG mode (vg0/root + vg0/anydb_raw).
+# LVM2 linear VG mode (vg0/root + vg0/anydb_raw or dual vg0/anydb_raw0, vg0/anydb_raw1).
 target_bytes=$(to_bytes "$RAW_LV_SIZE") || {
   echo "auto-grow-root: invalid RAW_LV_SIZE=$RAW_LV_SIZE" >&2
   exit 1
@@ -69,18 +69,38 @@ else
   fi
 fi
 
-cur_raw=$(lvs --noheadings --units b --nosuffix -o lv_size vg0/anydb_raw 2>/dev/null | tr -d '[:space:]') || exit 0
-if [[ $cur_raw =~ ^[0-9]+$ ]] && (( cur_raw < target_bytes )); then
-  # Only grow vg0/anydb_raw up to configured initial size; never shrink or touch data.
-  lvextend -L "$RAW_LV_SIZE" /dev/vg0/anydb_raw
+raw_cnt=${RAW_LV_CNT:-1}
+if (( raw_cnt <= 1 )) && lvs vg0/anydb_raw >/dev/null 2>&1; then
+  cur_raw=$(lvs --noheadings --units b --nosuffix -o lv_size vg0/anydb_raw 2>/dev/null | tr -d '[:space:]') || exit 0
+  if [[ $cur_raw =~ ^[0-9]+$ ]] && (( cur_raw < target_bytes )); then
+    # Only grow vg0/anydb_raw up to configured initial size; never shrink or touch data.
+    lvextend -L "$RAW_LV_SIZE" /dev/vg0/anydb_raw
+  fi
+else
+  for (( idx = 0; idx < raw_cnt; idx++ )); do
+    lv_name="vg0/anydb_raw${idx}"
+    cur_raw=$(lvs --noheadings --units b --nosuffix -o lv_size "$lv_name" 2>/dev/null | tr -d '[:space:]') || continue
+    if [[ $cur_raw =~ ^[0-9]+$ ]] && (( cur_raw < target_bytes )); then
+      lvextend -L "$RAW_LV_SIZE" "/dev/$lv_name"
+    fi
+  done
 fi
 
 cur_root=$(lvs --noheadings --units b --nosuffix -o lv_size vg0/root 2>/dev/null | tr -d '[:space:]') || exit 0
 vg_free=$(vgs --noheadings --units b --nosuffix -o vg_free vg0 2>/dev/null | tr -d '[:space:]') || exit 0
-# Expand vg0/root only on fresh disk growth or initial small image (< 16 GiB) so
-# future manual lvreduce of root (to donate space to anydb_raw) is never undone.
 if [[ $cur_root =~ ^[0-9]+$ && $vg_free =~ ^[0-9]+$ ]] && (( vg_free > 0 )); then
-  if (( grew == 1 || cur_root < 17179869184 )); then
+  if [[ -n ${ROOT_LV_SIZE:-} ]]; then
+    root_target=$(to_bytes "$ROOT_LV_SIZE") || {
+      echo "auto-grow-root: invalid ROOT_LV_SIZE=$ROOT_LV_SIZE" >&2
+      exit 1
+    }
+    if (( cur_root < root_target )); then
+      # Honor explicit ROOT_LV_SIZE cap so free PE stays reserved for live raw LV expansion.
+      lvextend -L "$ROOT_LV_SIZE" /dev/vg0/root
+    fi
+  elif (( grew == 1 || cur_root < 17179869184 )); then
+    # Expand vg0/root only on fresh disk growth or initial small image (< 16 GiB) so
+    # future manual lvreduce of root (to donate space to anydb_raw) is never undone.
     lvextend -l +100%FREE /dev/vg0/root
   fi
 fi

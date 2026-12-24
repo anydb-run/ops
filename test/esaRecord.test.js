@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import record from '../tool/lib/esa/record.js'
+import record from 'lib/cloud/aliyun/esa/record.js'
 
 const DOMAIN = 'example.org',
   WILD = '*.' + DOMAIN,

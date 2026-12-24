@@ -9,8 +9,10 @@ import {
   derUtf8
 } from 'lib/acme/derEncode.js'
 import { certFingerprint } from 'lib/acme/x509.js'
-import aliCasExpiredClean from 'lib/cloud/aliyun/casClean.js'
+import aliCasExpiredClean from 'lib/cloud/aliyun/cas/clean.js'
 import aliCdnHttpsLi from 'lib/cloud/aliyun/cdnHttpsLi.js'
+import { open as openCdn } from 'lib/cloud/aliyun/cdn.js'
+import { CDN_SYNC } from 'lib/cdn/provider.js'
 import aliCdnSync from 'lib/cloud/aliyun/cdnSync.js'
 import { aliyunDnsChallenge } from 'lib/cloud/aliyun/dnsFetch.js'
 import { acs3Body, acs3Headers } from 'lib/cloud/aliyun/sign.js'
@@ -128,13 +130,14 @@ describe('aliyun CDN sync and CAS cleanup', () => {
     expect((await res.next()).done).toBe(true)
   })
 
-  test('skips identical cert, binds updated domain, unbinds expired unmanaged domain', async () => {
+  test('skips identical cert, binds updated domain, preserves HTTPS outside the managed scope', async () => {
     const same_crt = makeCert('same'),
       new_crt = makeCert('new'),
       set_li = [],
       callFn = async (_host, action, _ver, param_li) => {
         if (action === 'DescribeUserDomains') {
           return {
+            TotalCount: 5,
             Domains: {
               PageData: [
                 { DomainName: 'same.anydb.run', DomainStatus: 'online' },
@@ -148,6 +151,7 @@ describe('aliyun CDN sync and CAS cleanup', () => {
         }
         if (action === 'DescribeCdnHttpsDomainList') {
           return {
+            TotalCount: 4,
             CertInfos: {
               CertInfo: [
                 {
@@ -184,67 +188,52 @@ describe('aliyun CDN sync and CAS cleanup', () => {
         }
         return {}
       },
-      res = await aliCdnSync(callFn, 'anydb.run', same_crt, 'KEY', [
-        'anydb.run',
-        'managed.run'
-      ])
+      res = await aliCdnSync(callFn, 'anydb.run', same_crt, 'KEY')
     expect(await certFingerprint(same_crt)).not.toBe(
       await certFingerprint(new_crt)
     )
-    expect(res).toEqual([1, 1, 1])
-    expect(set_li.length).toBe(2)
+    expect(res).toEqual([1, 0, 1])
+    expect(set_li.length).toBe(1)
     expect(hdrVal(set_li[0], 'DomainName')).toBe('cdn.anydb.run')
     expect(hdrVal(set_li[0], 'SSLProtocol')).toBe('on')
-    expect(hdrVal(set_li[1], 'DomainName')).toBe('dead.other.run')
-    expect(hdrVal(set_li[1], 'SSLProtocol')).toBe('off')
+    expect(set_li.some((row) => hdrVal(row, 'SSLProtocol') === 'off')).toBe(
+      false
+    )
   })
 
   test('deletes expired unbound CAS certs and skips bound or active certs', async () => {
     const deleted_li = [],
-      now_ms = Date.UTC(2026, 11, 21, 0, 0, 0),
       callFn = async (_host, action, _ver, param_li) => {
-        if (action === 'DescribeCdnHttpsDomainList') {
+        if (action === 'DescribeCdnHttpsDomainList')
           return {
+            TotalCount: 1,
             CertInfos: {
               CertInfo: [
                 {
-                  DomainName: 'a.run',
-                  CertStatus: 'expired',
-                  CertName: 'bound-by-name'
+                  DomainName: 'cdn.example.org',
+                  CertName: 'ops-cdn.example.org-1234567890103',
+                  CertStatus: 'expired'
                 }
               ]
             }
           }
-        }
-        if (action === 'ListCloudResources') {
-          return { Data: [{ CertId: 102 }] }
-        }
+        if (action === 'ListCloudResources')
+          return { Total: 1, Data: [{ CertId: 102 }] }
         if (action === 'ListUserCertificateOrder') {
-          return {
-            CertificateOrderList: [
-              {
-                CertificateId: 101,
-                Name: 'free-exp',
-                CertEndTime: now_ms - 1000
-              },
-              {
-                CertificateId: 102,
-                Name: 'bound-id',
-                CertEndTime: now_ms - 1000
-              },
-              {
-                CertificateId: 103,
-                Name: 'bound-by-name',
-                CertEndTime: now_ms - 1000
-              },
-              {
-                CertificateId: 104,
-                Name: 'future',
-                CertEndTime: now_ms + 9999
-              },
-              { CertificateId: 105, Name: 'in-use', CertEndTime: now_ms - 1000 }
-            ]
-          }
+          expect(Object.fromEntries(param_li)).toMatchObject({
+            OrderType: 'UPLOAD',
+            Status: 'EXPIRED'
+          })
+          const rows = [101, 102, 103, 104, 105, 106, 107, 108].map((id) => ({
+            CertificateId: id,
+            Name:
+              (id === 108 ? '' : 'ops-') + 'cdn.example.org-1234567890' + id,
+            CommonName: 'example.org',
+            Sans: id === 107 ? '*.other.test' : '*.example.org',
+            Upload: id !== 106,
+            Expired: id !== 104
+          }))
+          return { TotalCount: rows.length, CertificateOrderList: rows }
         }
         if (action === 'DeleteUserCertificate') {
           const id = param_li[0][1]
@@ -258,8 +247,52 @@ describe('aliyun CDN sync and CAS cleanup', () => {
         }
         return {}
       },
-      res = await aliCasExpiredClean(callFn, now_ms)
+      res = await aliCasExpiredClean(callFn, new Set(['example.org']))
     expect(deleted_li).toEqual([101])
-    expect(res).toEqual([1, 4])
+    expect(res).toBeUndefined()
   })
+})
+
+test('sharing an upload batch reads both inventories and the current certificate once', async () => {
+  const domains = ['one.test', 'two.test'],
+    crt = makeCert('shared'),
+    actions = [],
+    client = openCdn('test', 'test', async (_, action) => {
+      actions.push(action)
+      if (action === 'DescribeUserDomains')
+        return {
+          TotalCount: 2,
+          Domains: {
+            PageData: domains.map((DomainName) => ({
+              DomainName,
+              DomainStatus: 'online'
+            }))
+          }
+        }
+      if (action === 'DescribeCdnHttpsDomainList')
+        return {
+          TotalCount: 2,
+          CertInfos: {
+            CertInfo: domains.map((DomainName) => ({
+              DomainName,
+              CertStatus: 'ok',
+              CertName: 'shared'
+            }))
+          }
+        }
+      if (action === 'DescribeCdnCertificateDetail') return { Cert: crt }
+      throw Error('unexpected write')
+    })
+  expect(
+    await Promise.all(
+      domains.map((domain) =>
+        client[CDN_SYNC]({ domain, domains, crt, key: 'test' })
+      )
+    )
+  ).toEqual([[[0, 0, 1]], [[0, 0, 1]]])
+  expect(actions).toEqual([
+    'DescribeUserDomains',
+    'DescribeCdnHttpsDomainList',
+    'DescribeCdnCertificateDetail'
+  ])
 })

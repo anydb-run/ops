@@ -8,7 +8,21 @@ echo "kernel=$(uname -r)"
 echo "root_df=$(df -h / | tail -n 1)"
 echo "boot_fs=$(findmnt -n -o FSTYPE /boot)"
 echo "esp_fs=$(findmnt -n -o FSTYPE /boot/efi)"
-if [[ -b /dev/vg0/anydb_raw ]]; then
+if compgen -G '/dev/vg0/anydb_raw[0-9]' >/dev/null; then
+  echo "root_lv=$(lvs --noheadings --units g -o lv_size vg0/root | tr -d ' ')"
+  echo "vg_free=$(vgs --noheadings --units g -o vg_free vg0 | tr -d ' ')"
+  for lv in /dev/vg0/anydb_raw[0-9]; do
+    name=$(basename "$lv")
+    idx=\${name#anydb_raw}
+    echo "raw\${idx}_lv=$(lvs --noheadings --units g -o lv_size "vg0/$name" | tr -d ' ')"
+    echo "raw\${idx}_fs=$(blkid -o value -s TYPE "$lv" || echo none)"
+    echo "raw\${idx}_dev=$(stat -L -c '%U:%G:%a' "/dev/anydb/raw\${idx}" 2>/dev/null || stat -L -c '%U:%G:%a' "$lv")"
+    raw_dm=$(basename "$(readlink -f "$lv")")
+    echo "raw\${idx}_ra=$(cat "/sys/block/$raw_dm/queue/read_ahead_kb" 2>/dev/null || true)"
+    echo "raw\${idx}_ar=$(cat "/sys/block/$raw_dm/queue/add_random" 2>/dev/null || true)"
+    echo "raw\${idx}_zero256k=$(head -c 262144 "$lv" | tr -d '\\0' | wc -c)"
+  done
+elif [[ -b /dev/vg0/anydb_raw ]]; then
   echo "raw_lv=$(lvs --noheadings --units g -o lv_size vg0/anydb_raw | tr -d ' ')"
   echo "root_lv=$(lvs --noheadings --units g -o lv_size vg0/root | tr -d ' ')"
   echo "raw_fs=$(blkid -o value -s TYPE /dev/vg0/anydb_raw || echo none)"

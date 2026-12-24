@@ -27,6 +27,7 @@ const ROOT = join(import.meta.dirname, '..'),
     return res.stdout.toString('utf8').split('\0').filter(Boolean)
   }
 
+if (!cmdInherit(['bun', 'tool/worker/unused.js'], ROOT)) process.exit(1)
 if (!cmdInherit(['bun', 'fmt', '--no-script', '--staged'], ROOT)) {
   process.exit(1)
 }

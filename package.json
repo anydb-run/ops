@@ -20,6 +20,7 @@
     "@alicloud/openapi-client": "^0.4.15",
     "@huaweicloud/huaweicloud-sdk-core": "^3.1.227",
     "@huaweicloud/huaweicloud-sdk-dns": "^3.1.227",
+    "aws4fetch": "1.0.20",
     "conf": "link:./conf",
     "lib": "link:./lib",
     "tencentcloud-sdk-nodejs-teo": "4.1.367",
@@ -33,6 +34,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.6.4",
     "knip": "^6.57.0",
-    "oxlint": "^1.98.0"
+    "oxlint": "^1.98.0",
+    "typescript": "6.0.3"
   }
 }

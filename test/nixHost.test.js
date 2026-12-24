@@ -31,7 +31,22 @@ import hostFlat, {
 import { ET_V4, ET_V6, etNodeLi } from 'lib/net/easytier.js'
 import { SOFT_BASE_LI, softNameLi } from 'lib/nix/SOFT.js'
 import { confTargetLi } from '../cf/ops/src/monitor/HOST.js'
-import { anydbCompactNtBuild, anydbPeersEnvBuild } from '../nix/lib/anydb.js'
+import {
+  ANYDB_DEFAULT_SEED_MAX,
+  ANYDB_DEFAULT_WITNESS_CNT,
+  ANYDB_PROD_EC_K,
+  ANYDB_PROD_EC_M,
+  ANYDB_PROD_SET_WIDTH,
+  anydbCompactNtBuild,
+  anydbEcProfileResolve,
+  anydbErasureSetHosts,
+  anydbNodeNtBuild,
+  anydbPeersEnvBuild,
+  anydbSrvNtBuild,
+  anydbWitnessHostLi,
+  formatHostPort
+} from '../nix/lib/anydb.js'
+import { elfArchCheck, elfArchRead } from '../nix/lib/anydbOps.js'
 import nixGen, {
   GEN_HOSTS,
   VPS_CONNTRACK_BUCKETS,
@@ -40,7 +55,9 @@ import nixGen, {
   VPS_IPV6_RECOVERY,
   VPS_NTS_PREFER_IPV4,
   VPS_NTS_EXTENDED_SLEW,
+  VPS_RAW_LV_CNT,
   VPS_RAW_LV_SIZE,
+  VPS_ROOT_LV_SIZE,
   VPS_UPLINK,
   VPS_DNS_V4,
   VPS_DNS_V6,
@@ -136,22 +153,148 @@ describe('host tree and nix config helpers', () => {
     })
   })
 
-  test('renders AnyDB runtime public-IP peer env and compact.nt without EasyTier', () => {
+  test('renders AnyDB runtime peer env, multi-seed node/compact.nt, and Option A srv.nt', () => {
     const net_cfg = { rpc_port: 9000, compact_port: 9310, use_public_ip: true },
       srv_li = CONF_HOST_LI.slice(0, 3),
       n1 = CONF_HOST_LI[3],
       peers_env = anydbPeersEnvBuild(CONF_HOST_LI, net_cfg),
-      compact_nt = anydbCompactNtBuild(n1, srv_li, net_cfg)
+      node_nt = anydbNodeNtBuild(n1, srv_li, net_cfg),
+      compact_nt = anydbCompactNtBuild(n1, srv_li, net_cfg),
+      srv0_nt = anydbSrvNtBuild(srv_li[0], srv_li, net_cfg, 2)
 
     expect(peers_env).toContain('PEERS_V4="')
     expect(peers_env).toContain(n1[HOST_IPV4])
-    expect(peers_env).toContain('PORTS="9000 9310"')
-    expect(compact_nt).toContain('node_id: n1')
-    expect(compact_nt).toContain('listen_addr: ' + n1[HOST_IPV4] + ':9310')
-    expect(compact_nt).toContain(
-      'obj_endpoint: http://' + srv_li[0][HOST_IPV4] + ':9000'
+    expect(peers_env).toContain('PORTS="9000 9001 9002 9310"')
+    expect(node_nt).toContain('node_id: n1')
+    expect(node_nt).toContain('peer_listen: ' + n1[HOST_IPV4] + ':9310')
+    for (const srv of srv_li) {
+      expect(node_nt).toContain('- ' + srv[HOST_IPV4] + ':9001')
+      expect(srv0_nt).toContain('- ' + srv[HOST_IPV4] + ':9001')
+    }
+    expect(compact_nt).toContain('enabled: true')
+    expect(compact_nt).toContain('max_job_cnt: 4')
+    expect(compact_nt).toContain('bottommost_level: 6')
+    expect(node_nt).not.toContain('10.88.')
+    expect(srv0_nt).toContain('path: /dev/anydb/raw0')
+    expect(srv0_nt).toContain('path: /dev/anydb/raw1')
+    expect(srv0_nt).toContain('ec_k: 4')
+    expect(srv0_nt).toContain('ec_m: 2')
+    expect(srv0_nt).toContain('worker_core_cnt: 6')
+    expect(srv0_nt).toContain('pin_cpu_li: 1,2,3,4,5,6,7')
+    expect(srv0_nt).toContain('1@' + srv_li[0][HOST_IPV4] + ':9002')
+  })
+
+  test('scales EC profile, witness quorum, seed cap, and erasure sets for 1,000-node production', () => {
+    const net_cfg = { rpc_port: 9000, compact_port: 9310, use_public_ip: true }
+    expect(ANYDB_PROD_EC_K).toBe(12)
+    expect(ANYDB_PROD_EC_M).toBe(4)
+    expect(ANYDB_PROD_SET_WIDTH).toBe(16)
+    expect(ANYDB_DEFAULT_WITNESS_CNT).toBe(5)
+    expect(ANYDB_DEFAULT_SEED_MAX).toBe(8)
+
+    const synth = (count) =>
+      Array.from({ length: count }, (_, i) => [
+        'node-' + String(i).padStart(4, '0'),
+        '192.0.2.' + ((i % 250) + 1),
+        24,
+        '192.0.2.254',
+        '2001:db8::' + (i + 1),
+        64,
+        'fe80::1',
+        ARCH_X64,
+        VIRT_KVM,
+        22
+      ])
+
+    expect(anydbEcProfileResolve(synth(1), 1, net_cfg)).toEqual({
+      ec_k: 1,
+      ec_m: 0
+    })
+    expect(anydbEcProfileResolve(synth(2), 1, net_cfg)).toEqual({
+      ec_k: 1,
+      ec_m: 1
+    })
+    expect(anydbEcProfileResolve(synth(3), 1, net_cfg)).toEqual({
+      ec_k: 2,
+      ec_m: 1
+    })
+    expect(anydbEcProfileResolve(synth(3), 2, net_cfg)).toEqual({
+      ec_k: 4,
+      ec_m: 2
+    })
+    expect(anydbEcProfileResolve(synth(8), 1, net_cfg)).toEqual({
+      ec_k: 6,
+      ec_m: 2
+    })
+    expect(anydbEcProfileResolve(synth(16), 1, net_cfg)).toEqual({
+      ec_k: 12,
+      ec_m: 4
+    })
+    expect(anydbEcProfileResolve(synth(1000), 2, net_cfg)).toEqual({
+      ec_k: 12,
+      ec_m: 4
+    })
+    expect(
+      anydbEcProfileResolve(synth(3), 2, { ...net_cfg, ec_k: 3, ec_m: 3 })
+    ).toEqual({
+      ec_k: 3,
+      ec_m: 3
+    })
+
+    const fleet = synth(1000)
+    expect(anydbWitnessHostLi(synth(3)).length).toBe(3)
+    expect(anydbWitnessHostLi(synth(4)).length).toBe(3)
+    expect(anydbWitnessHostLi(fleet).length).toBe(5)
+    expect(anydbErasureSetHosts(fleet[0], fleet).length).toBe(16)
+    expect(anydbErasureSetHosts(fleet[20], fleet).length).toBe(16)
+    expect(anydbErasureSetHosts(fleet[20], fleet)[0][HOST_NAME]).toBe(
+      'node-0016'
     )
-    expect(compact_nt).not.toContain('10.88.')
+
+    const non_witness_nt = anydbSrvNtBuild(fleet[50], fleet, net_cfg, 1, {
+      has_dedicated_compact: true,
+      shard_count: 1024,
+      vcpu_cnt: 32
+    })
+    expect(non_witness_nt).toContain('ec_k: 12')
+    expect(non_witness_nt).toContain('ec_m: 4')
+    expect(non_witness_nt).toContain('shard_count: 1024')
+    expect(non_witness_nt).toContain('worker_core_cnt: 30')
+    expect(non_witness_nt).toContain(
+      'pin_cpu_li: ' + Array.from({ length: 31 }, (_, i) => i + 1).join(',')
+    )
+    expect(non_witness_nt).not.toContain('  - consensus')
+    expect(non_witness_nt).not.toContain('  - compact')
+
+    const kv_section = non_witness_nt
+        .split('  kv_peer_li:\n')[1]
+        .split('  obj_peer_li:\n')[0],
+      obj_section = non_witness_nt
+        .split('  obj_peer_li:\n')[1]
+        .split('  consensus_peer_li:\n')[0],
+      cons_section = non_witness_nt.split('  consensus_peer_li:\n')[1]
+    expect(kv_section.trim().split('\n').length).toBe(8)
+    expect(obj_section.trim().split('\n').length).toBe(16)
+    expect(cons_section.trim().split('\n').length).toBe(5)
+
+    // Verify ELF architecture gate rejects wrong-arch binaries before upload.
+    const mkElf = (machine) => {
+      const buf = Buffer.alloc(20)
+      buf[0] = 0x7f
+      buf[1] = 0x45
+      buf[2] = 0x4c
+      buf[3] = 0x46
+      buf[5] = 1
+      buf.writeUInt16LE(machine, 18)
+      return buf
+    }
+    expect(elfArchRead(mkElf(62))).toBe(ARCH_X64)
+    expect(elfArchRead(mkElf(183))).toBe(ARCH_ARM64)
+    expect(() => elfArchRead(Buffer.from('not-an-elf'))).toThrow()
+    expect(() => elfArchCheck(ARCH_ARM64, CONF_HOST_LI[0])).toThrow(
+      'ELF arch mismatch'
+    )
+    expect(() => elfArchCheck(ARCH_X64, CONF_HOST_LI[0])).not.toThrow()
   })
 
   test('three-layer nix/disk files and boot/disk.nix invariants hold', async () => {
@@ -276,7 +419,7 @@ describe('host tree and nix config helpers', () => {
         ['c-us-01', ['anydb/srv']],
         ['c-us-02', ['anydb/srv']],
         ['c-us-03', ['anydb/srv']],
-        ['n1', ['anydb/compact', 'claude']]
+        ['n1', ['anydb/compact', 'claude', 'flat', 'purge']]
       ])
     const conf_map = await vpsConfMapLoad()
     for (const host of CONF_HOST_LI) {
@@ -296,10 +439,13 @@ describe('host tree and nix config helpers', () => {
     expect(conf_map.get('c-us-02')[VPS_IPV6_RECOVERY]).toBe(false)
     expect(conf_map.get('c-us-03')[VPS_IPV6_RECOVERY]).toBe(true)
     expect(conf_map.get('c-us-03')[VPS_IPV6_NEIGHBOR_HINT]).toBeArray()
-    expect(conf_map.get('c-us-01')[VPS_RAW_LV_SIZE]).toBe('50G')
-    expect(conf_map.get('c-us-02')[VPS_RAW_LV_SIZE]).toBe('50G')
-    expect(conf_map.get('c-us-03')[VPS_RAW_LV_SIZE]).toBe('50G')
+    expect(conf_map.get('c-us-01')[VPS_RAW_LV_SIZE]).toBe('75G')
+    expect(conf_map.get('c-us-02')[VPS_RAW_LV_SIZE]).toBe('75G')
+    expect(conf_map.get('c-us-03')[VPS_RAW_LV_SIZE]).toBe('75G')
+    expect(conf_map.get('c-us-01')[VPS_ROOT_LV_SIZE]).toBe('90G')
+    expect(conf_map.get('c-us-01')[VPS_RAW_LV_CNT]).toBe(2)
     expect(conf_map.get('n1')[VPS_RAW_LV_SIZE]).toBe('')
+    expect(conf_map.get('n1')[VPS_RAW_LV_CNT]).toBe(0)
     expect(conf_map.get('n1')[VPS_NTS_EXTENDED_SLEW]).toBe(true)
 
     const tmp_dir = await mkdtemp(join(tmpdir(), 'ops-vps-group-'))
@@ -336,6 +482,7 @@ describe('host tree and nix config helpers', () => {
     expect(rust_srv_nix).toContain('LimitMEMLOCK = "infinity";')
     expect(anydb_base_nix).toContain('anydb-peers-fw')
     expect(compact_nix).toContain('./service.nix')
+    expect(compact_nix).toContain('--conf-dir /etc/anydb')
     expect(compact_nix).not.toContain('easytier')
     expect(srv_nix).toContain('./service.nix')
     expect(srv_nix).not.toContain('easytier')
@@ -354,9 +501,12 @@ describe('host tree and nix config helpers', () => {
       expect(Array.isArray(item.dns_v6)).toBe(true)
       expect(item.ntp_nts).toBeArray()
       if (item.name.startsWith('c-us-')) {
-        expect(item.raw_lv_size).toBe('50G')
+        expect(item.raw_lv_size).toBe('75G')
+        expect(item.root_lv_size).toBe('90G')
+        expect(item.raw_lv_cnt).toBe(2)
       } else {
         expect(item.raw_lv_size).toBeUndefined()
+        expect(item.raw_lv_cnt).toBeUndefined()
       }
     }
 
@@ -467,5 +617,11 @@ describe('host tree and nix config helpers', () => {
         }
       }
     await scanPublicIps(OPS_ROOT)
+  })
+
+  test('formatHostPort formats IPv4 and brackets IPv6 endpoints cleanly', () => {
+    expect(formatHostPort('198.51.100.1', 9001)).toBe('198.51.100.1:9001')
+    expect(formatHostPort('2001:db8::1', 9001)).toBe('[2001:db8::1]:9001')
+    expect(formatHostPort('[2001:db8::1]', 9001)).toBe('[2001:db8::1]:9001')
   })
 })

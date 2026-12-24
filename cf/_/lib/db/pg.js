@@ -1,8 +1,8 @@
 import pgOpen from '@anydb.run/pg'
+import { DEFAULT_HD_BINDING } from '../../db/pg/binding.js'
 
-const DEFAULT_BINDING = 'HYPERDRIVE',
-  // Serialize whole transactions on a single socket, not just individual statements.
-  d1SqlWrap = (db) => {
+// Serialize whole transactions on a single socket, not just individual statements.
+const d1SqlWrap = (db) => {
     let tail = Promise.resolve()
     const run = (fn) => {
         const result = tail.then(fn)
@@ -39,7 +39,7 @@ const DEFAULT_BINDING = 'HYPERDRIVE',
   cfEnvGet = () => import('cloudflare:workers')
 
 export const pgRunner =
-    (envGet, binding = DEFAULT_BINDING) =>
+    (envGet, binding = DEFAULT_HD_BINDING) =>
     async (fn) => {
       const { env, waitUntil } = await envGet(),
         target = env[binding]
@@ -52,4 +52,4 @@ export const pgRunner =
         else await sql.end()
       }
     },
-  pgBind = (binding = DEFAULT_BINDING) => pgRunner(cfEnvGet, binding)
+  pgBind = (binding) => pgRunner(cfEnvGet, binding)

@@ -32,10 +32,19 @@ const sshPubAll = async () => {
     }
     return [...key_set].join('\n') + '\n'
   },
-  rawLvSizeParse = (val) => {
+  lvSizeParse = (val, label) => {
     if (val === undefined || val === null || val === '') return ''
     if (typeof val !== 'string' || !/^[1-9]\d*[GM]$/.test(val)) {
-      throw new Error('Invalid RAW_LV_SIZE: ' + String(val))
+      throw new Error('Invalid ' + label + ': ' + String(val))
+    }
+    return val
+  },
+  rawLvCntParse = (val, raw_lv_size) => {
+    if (val === undefined || val === null || val === '') {
+      return raw_lv_size ? 1 : 0
+    }
+    if (!Number.isInteger(val) || val < 0) {
+      throw new Error('Invalid RAW_LV_CNT: ' + String(val))
     }
     return val
   },
@@ -63,6 +72,8 @@ const sshPubAll = async () => {
       }
       if (conf[VPS_UPLINK]) host_obj.uplink = conf[VPS_UPLINK]
       if (conf[VPS_RAW_LV_SIZE]) host_obj.raw_lv_size = conf[VPS_RAW_LV_SIZE]
+      if (conf[VPS_ROOT_LV_SIZE]) host_obj.root_lv_size = conf[VPS_ROOT_LV_SIZE]
+      if (conf[VPS_RAW_LV_CNT] > 0) host_obj.raw_lv_cnt = conf[VPS_RAW_LV_CNT]
     }
     write(hosts_path, JSON.stringify(host_obj_li, null, 2) + '\n')
     write(pub_path, ssh_pub)
@@ -85,22 +96,29 @@ export const GEN_HOSTS = 0,
   VPS_NTS_EXTENDED_SLEW = 11,
   VPS_IPV6_RECOVERY = 12,
   VPS_RAW_LV_SIZE = 13,
-  vpsConfResolve = (cfg = null) => [
-    softNameLi(cfg?.soft || SOFT_BASE_LI),
-    cfg?.locale || LOCALE,
-    cfg?.timezone || TIMEZONE,
-    cfg?.dns_v4 || DNS_V4_LI,
-    cfg?.dns_v6 || DNS_V6_LI,
-    cfg?.ntp_nts || NTP_NTS_LI,
-    cfg?.guest_kernel === true,
-    cfg?.conntrack_buckets ?? 0,
-    cfg?.nts_prefer_ipv4 === true,
-    cfg?.uplink,
-    cfg?.ipv6_neighbor_hint,
-    cfg?.nts_extended_slew === true,
-    cfg?.ipv6_recovery === true,
-    rawLvSizeParse(cfg?.raw_lv_size)
-  ],
+  VPS_ROOT_LV_SIZE = 14,
+  VPS_RAW_LV_CNT = 15,
+  vpsConfResolve = (cfg = null) => {
+    const raw_lv_size = lvSizeParse(cfg?.raw_lv_size, 'RAW_LV_SIZE')
+    return [
+      softNameLi(cfg?.soft || SOFT_BASE_LI),
+      cfg?.locale || LOCALE,
+      cfg?.timezone || TIMEZONE,
+      cfg?.dns_v4 || DNS_V4_LI,
+      cfg?.dns_v6 || DNS_V6_LI,
+      cfg?.ntp_nts || NTP_NTS_LI,
+      cfg?.guest_kernel === true,
+      cfg?.conntrack_buckets ?? 0,
+      cfg?.nts_prefer_ipv4 === true,
+      cfg?.uplink,
+      cfg?.ipv6_neighbor_hint,
+      cfg?.nts_extended_slew === true,
+      cfg?.ipv6_recovery === true,
+      raw_lv_size,
+      lvSizeParse(cfg?.root_lv_size, 'ROOT_LV_SIZE'),
+      rawLvCntParse(cfg?.raw_lv_cnt, raw_lv_size)
+    ]
+  },
   vpsConfMapLoad = async (dir = DIR_CONF_VPS) => {
     const map = new Map()
     if (!existsSync(dir)) return map

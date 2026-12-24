@@ -7,8 +7,13 @@ import { HOST_NAME } from 'lib/host/flat.js'
 import { NVIM_BRANCH, NVIM_GIT, TIDE_MIRROR_GIT } from 'conf/os/REPO.js'
 import { etNodeByName, etNodeLi, etTomlBuild } from 'lib/net/easytier.js'
 import $ from 'lib/zx.js'
-import { anydbCompactNtBuild, anydbPeersEnvBuild } from './anydb.js'
-import { VPS_SOFT, vpsConfMapLoad } from './gen.js'
+import {
+  anydbCompactNtBuild,
+  anydbNodeNtBuild,
+  anydbPeersEnvBuild,
+  anydbSrvNtBuild
+} from './anydb.js'
+import { VPS_RAW_LV_CNT, VPS_SOFT, vpsConfMapLoad } from './gen.js'
 import { sha256Hex } from './hash.js'
 import { DIR_CONF_DISK, DIR_DISK, SSH_KEY, SSH_PUB } from './path.js'
 import { keyEnsure, scpPut, sshBash, sshOptLi } from './ssh.js'
@@ -180,18 +185,59 @@ const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
     }
     if (has_compact && srv_li.length > 0) {
       const self_host = CONF_HOST_LI.find((h) => h[HOST_NAME] === host_name)
+      if (self_host) {
+        const chown_anydb = (path) =>
+          'if getent group anydb >/dev/null 2>&1; then chown root:anydb ' +
+          path +
+          '; fi'
+        if (
+          await remoteFileSync(
+            ip,
+            port,
+            '/etc/anydb/node.nt',
+            anydbNodeNtBuild(self_host, srv_li, ANYDB_NET),
+            '640',
+            chown_anydb('/etc/anydb/node.nt'),
+            'anydb-compactd.service'
+          )
+        ) {
+          synced_li.push('etc/anydb/node.nt')
+        }
+        if (
+          await remoteFileSync(
+            ip,
+            port,
+            '/etc/anydb/compact.nt',
+            anydbCompactNtBuild(self_host, srv_li, ANYDB_NET),
+            '640',
+            chown_anydb('/etc/anydb/compact.nt'),
+            'anydb-compactd.service'
+          )
+        ) {
+          synced_li.push('etc/anydb/compact.nt')
+        }
+      }
+    }
+    if (has_srv && srv_li.length > 0) {
+      const self_host = CONF_HOST_LI.find((h) => h[HOST_NAME] === host_name),
+        raw_lv_cnt = conf_map.get(host_name)?.[VPS_RAW_LV_CNT] || 2,
+        has_dedicated_compact = CONF_HOST_LI.some((h) =>
+          (soft_map.get(h[HOST_NAME]) || []).includes('anydb/compact')
+        )
       if (
         self_host &&
         (await remoteFileSync(
           ip,
           port,
-          '/etc/anydb/compact.nt',
-          anydbCompactNtBuild(self_host, srv_li, ANYDB_NET),
+          '/etc/anydb/srv.nt',
+          anydbSrvNtBuild(self_host, srv_li, ANYDB_NET, raw_lv_cnt, {
+            has_dedicated_compact
+          }),
           '640',
-          'if getent group anydb >/dev/null 2>&1; then chown root:anydb /etc/anydb/compact.nt; fi'
+          'if getent group anydb >/dev/null 2>&1; then chown root:anydb /etc/anydb/srv.nt; fi'
         ))
       ) {
-        synced_li.push('etc/anydb/compact.nt')
+        synced_li.push('etc/anydb/srv.nt')
       }
     }
     return synced_li

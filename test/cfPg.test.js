@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'bun:test'
 import { pgRunner } from '_/lib/db/pg.js'
 import { pgE, pgOne, pgOne0, pgTx } from 'lib/db/pg.js'
@@ -102,4 +103,18 @@ describe('pgRunner', () => {
       'end'
     ])
   })
+})
+
+test('worker shares one connection until managed certificates finish and opens one per matched route', () => {
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      '--conditions=workerd',
+      fileURLToPath(import.meta.resolve('./workerRuntime.js'))
+    ],
+    { timeout: 5000 }
+  )
+  if (child.exitCode !== 0)
+    throw Error(child.stderr.toString() || 'Worker fixture timed out')
+  expect(child.exitCode).toBe(0)
 })

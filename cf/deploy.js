@@ -26,8 +26,7 @@ import {
   wranglerConfigResolve
 } from '_/lib/worker.js'
 import { CF_ID, CF_TOKEN } from 'conf/cloud/cloudflare/i18n.site.js'
-import syncSaasSecret from '../tool/lib/site/cf/secret.js'
-import syncCertConfig from '../tool/lib/site/cert.js'
+import prepareSecrets from '../tool/lib/site/cf/secret.js'
 import { confRelPath } from 'lib/conf.js'
 
 const cmdRun = (cmd_li, cwd, env) => {
@@ -95,7 +94,6 @@ const cmdRun = (cmd_li, cwd, env) => {
     ? (await import('./' + rel_path + '/wrangler.js')).default
     : {}
 
-if (rel_path === 'ops') await syncCertConfig()
 await depsEnsure(import.meta.dirname)
 await depsEnsure(worker_dir)
 
@@ -135,6 +133,8 @@ if (argv.target === 'anydb') {
   process.exit(0)
 }
 
+const bindSecrets = rel_path === 'ops' ? await prepareSecrets(CF_ID) : null
+
 if (argv.sql) {
   await workerSqlInit(
     worker_dir,
@@ -172,6 +172,7 @@ const resolved = await wranglerConfigResolve(
   dist_dir_name = '.wrangler.dist',
   dist_dir_path = join(worker_dir, dist_dir_name)
 
+let bindNewScript
 try {
   const bundled = await workerBundle(worker_dir, resolved.main, dist_dir_name)
   resolved.main = bundled[BUNDLE_ENTRY]
@@ -199,6 +200,7 @@ try {
     cmd_li = wrangler_bin
       ? [wrangler_bin, 'deploy', '--config', deploy_cfg_name]
       : ['bunx', 'wrangler', 'deploy', '--config', deploy_cfg_name]
+  bindNewScript = await bindSecrets?.(CF_TOKEN, resolved.name, argv.refreshSaas)
   cmdRun(cmd_li, worker_dir, {
     ...process.env,
     CLOUDFLARE_API_TOKEN: CF_TOKEN,
@@ -212,8 +214,7 @@ try {
   ])
 }
 
-if (rel_path === 'ops')
-  await syncSaasSecret(CF_TOKEN, CF_ID, resolved.name, argv.refreshSaas)
+await bindNewScript?.()
 
 let url_li = workerUrlLi(resolved, '')
 if (url_li.length === 0) {

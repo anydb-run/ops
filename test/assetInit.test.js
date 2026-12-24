@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { bucketEnsure } from '../tool/lib/site/b2.js'
+import { B2_HISTORY_DAYS } from 'conf/site/_/base.js'
+import { bucketEnsure } from 'lib/cloud/backblaze/b2/bucket.js'
 import edgeCert from '../tool/lib/site/edgeCert.js'
 import edge from '../tool/lib/site/cf/edge.js'
 import { edgeHost } from '../tool/lib/site/edgeOne.js'
@@ -12,16 +13,16 @@ test('create an absent public bucket once and never repurpose private storage', 
       writes.push(action)
       buckets.push(body)
     }
-  await bucketEnsure(request, 'demo', 30, false)
+  await bucketEnsure(request, 'demo', B2_HISTORY_DAYS, false)
   expect(writes).toEqual([])
-  await bucketEnsure(request, 'demo', 30, true)
-  await bucketEnsure(request, 'demo', 30, true)
+  await bucketEnsure(request, 'demo', B2_HISTORY_DAYS, true)
+  await bucketEnsure(request, 'demo', B2_HISTORY_DAYS, true)
   expect(writes).toEqual(['create_bucket'])
-  expect(buckets[0].lifecycleRules[0].daysFromHidingToDeleting).toBe(30)
+  expect(buckets[0].lifecycleRules[0].daysFromHidingToDeleting).toBe(1)
   buckets[0].bucketType = 'allPrivate'
-  await expect(bucketEnsure(request, 'demo', 30, true)).rejects.toThrow(
-    'public bucket'
-  )
+  await expect(
+    bucketEnsure(request, 'demo', B2_HISTORY_DAYS, true)
+  ).rejects.toThrow('public bucket')
   expect(writes).toHaveLength(1)
 })
 

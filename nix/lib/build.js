@@ -111,7 +111,8 @@ export const IMG_ZST = 0,
         await nixEvalJson(flake_ref + '#lib.hostLayout.' + host_name)
       ),
       raw_lv_size = host_layout.raw_lv_size || '',
-      use_raw_lv = raw_lv_size !== '',
+      raw_lv_cnt = Number(host_layout.raw_lv_cnt || (raw_lv_size ? 1 : 0)),
+      use_raw_lv = raw_lv_size !== '' && raw_lv_cnt > 0,
       volume_li = host_layout.volumes
 
     await grubDevicesVerify(flake_ref, attr_name)
@@ -201,12 +202,21 @@ export const IMG_ZST = 0,
             await run`vgs --config ${lvm_cfg} --noheadings -o vg_extent_count ${vg_tmp}`
           ).stdout.trim()
         )
-        if (!Number.isInteger(vg_pe) || vg_pe < 2) {
+        if (!Number.isInteger(vg_pe) || vg_pe < raw_lv_cnt + 1) {
           throw new Error('Unexpected LVM extent count ' + vg_pe)
         }
-        await run`lvcreate --config ${lvm_cfg} -l ${String(vg_pe - 1)} -n root ${vg_tmp}`
-        await run`lvcreate --config ${lvm_cfg} -l 100%FREE -r 0 -n anydb_raw ${vg_tmp}`
-        await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/anydb_raw'} bs=4096 count=64 conv=fsync`
+        if (raw_lv_cnt <= 1) {
+          await run`lvcreate --config ${lvm_cfg} -l ${String(vg_pe - 1)} -n root ${vg_tmp}`
+          await run`lvcreate --config ${lvm_cfg} -l 100%FREE -r 0 -n anydb_raw ${vg_tmp}`
+          await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/anydb_raw'} bs=4096 count=64 conv=fsync`
+        } else {
+          await run`lvcreate --config ${lvm_cfg} -l ${String(vg_pe - raw_lv_cnt)} -n root ${vg_tmp}`
+          for (let idx = 0; idx < raw_lv_cnt; idx += 1) {
+            const lv_name = 'anydb_raw' + idx
+            await run`lvcreate --config ${lvm_cfg} -l 1 -r 0 -n ${lv_name} ${vg_tmp}`
+            await run`dd if=/dev/zero of=${'/dev/' + vg_tmp + '/' + lv_name} bs=4096 count=64 conv=fsync`
+          }
+        }
       }
 
       await run`mkfs.vfat -F 32 -n ESP ${p2}`

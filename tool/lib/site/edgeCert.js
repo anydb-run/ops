@@ -1,6 +1,6 @@
 import domainClean from 'lib/dns/domainClean.js'
 import { LINE_DEFAULT } from 'conf/cloud/huawei/dns.js'
-import { dnsSync } from '../esa/dns.js'
+import { dnsSync } from 'lib/cloud/huawei/dns/record.js'
 
 const EMPTY = 'OperationDenied.FreeCertificateVerificationIsEmpty',
   VERIFYING = 'FailedOperation.ApplyCertDnsVerificationFailed',

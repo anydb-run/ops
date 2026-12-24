@@ -6,6 +6,7 @@ AnyDB 的站点、网络和服务器运维工具。
 
 ## 工具
 
+- [云厂商目录规划](./doc/cloud.md)
 - [静态站点与分线路解析](./tool/site/README.md)
 - [阿里云 ESA 加速](./tool/esa/README.md)
 - [DNS 迁移](./tool/dns/README.md)

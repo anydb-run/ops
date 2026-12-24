@@ -1,9 +1,10 @@
+import pgConnUrl from 'lib/db/pgConnUrl.js'
 import { join } from 'node:path'
 import { confRelPath } from 'lib/conf.js'
 import { SQL_FILE, SQL_STMT_LI, sqlDirScan } from 'lib/db/sqlScan.js'
+import { DEFAULT_HD_BINDING } from '../db/pg/binding.js'
 
-const DEFAULT_HD_BINDING = 'HYPERDRIVE',
-  SSH_RUNNER =
+const SSH_RUNNER =
     "import { SQL } from 'bun';" +
     'const raw = await new Response(Bun.stdin.stream()).text(),' +
     '[conn_url, file_li] = JSON.parse(raw),' +
@@ -54,23 +55,7 @@ const DEFAULT_HD_BINDING = 'HYPERDRIVE',
     return [file_li.length, stmt_count]
   }
 
-export const pgConnUrl = (origin) => {
-    const { host, port = 5432, database, user, password } = origin
-    return (
-      'postgresql://' +
-      encodeURIComponent(user) +
-      ':' +
-      encodeURIComponent(password) +
-      '@' +
-      host +
-      ':' +
-      port +
-      '/' +
-      encodeURIComponent(database) +
-      '?sslmode=require'
-    )
-  },
-  workerSqlConfResolve = (cfg, binding_name = '') => {
+export const workerSqlConfResolve = (cfg, binding_name = '') => {
     const { hyperdrive } = cfg
     if (!hyperdrive) {
       throw new Error('Missing hyperdrive config in wrangler.js')

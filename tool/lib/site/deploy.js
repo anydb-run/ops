@@ -1,10 +1,7 @@
 import { EDGE_ESA, EDGE_CF_SAAS, EDGE_ONE } from 'conf/site/_.js'
-import { dnsLineEmpty, dnsOpen, dnsSync } from '../esa/dns.js'
-import esaDeploy from '../esa/deploy.js'
+import { dnsLineEmpty, dnsOpen, dnsSync } from 'lib/cloud/huawei/dns/record.js'
 import b2 from './b2.js'
-import edge, { cloudOpen } from './cf/edge.js'
-import { hostnamePlan, hostnameCheck } from './cf/hostname.js'
-import { configLoad } from './load.js'
+import { configLoad } from 'lib/conf.js'
 
 export const lineRecords = (lines, records, entry) => {
   const targets = new Map(records.map(([name, , value]) => [name, value]))
@@ -45,8 +42,11 @@ export default async (site_li, selected, apply, esa_only, wait) => {
     )
   )
     throw Error('Use one B2 region per Cloudflare zone')
-  const ctx = cf && !esa_only ? await cloudOpen(cf) : null,
-    activate = ctx && (await hostnamePlan(ctx, domain))
+  const useCf = cf && !esa_only,
+    cfApi = useCf && (await import('./cf/edge.js')),
+    namesApi = useCf && (await import('lib/cloud/cloudflare/saas/hostname.js')),
+    ctx = useCf ? await cfApi.cloudOpen(cf) : null,
+    activate = ctx && (await namesApi.hostnamePlan(ctx, domain))
   if (ctx && !activate) return
 
   const [storage, { default: dns_cred }] = await Promise.all([
@@ -60,14 +60,9 @@ export default async (site_li, selected, apply, esa_only, wait) => {
       )
     ],
     records = esa
-      ? await esaDeploy(
-          domain,
-          (await configLoad(esa)).default,
-          names,
-          storage,
-          req,
-          apply
-        )
+      ? await (
+          await import('../esa/deploy.js')
+        ).default(domain, esa, names, storage, req, apply)
       : []
   for (const [name, line, kind, cname] of lines) {
     if (kind === EDGE_ONE && cname === null) {
@@ -78,7 +73,7 @@ export default async (site_li, selected, apply, esa_only, wait) => {
   let entry, pending
   if (ctx) {
     // Phase updates are additive. Do not initialize or rewrite sibling hosts.
-    await edge(ctx, [[domain, storage]], apply)
+    await cfApi.default(ctx, [[domain, storage]], apply)
     ;[entry, pending] = await activate(apply)
   }
   const active_lines = lines.filter(([, , kind, cname]) => {
@@ -88,18 +83,37 @@ export default async (site_li, selected, apply, esa_only, wait) => {
     desired = lineRecords(active_lines, records, entry),
     cname = cnameFilter(domain, flat, desired)
   if (cname.length) await dnsSync(req, cname, apply)
-  if (apply && pending) await hostnameCheck(ctx[0], pending, wait)
+  if (apply && pending) await namesApi.hostnameCheck(ctx[0], pending, wait)
   if (desired.length !== active_lines.length) {
     console.log('Pending targets left unchanged')
     if (apply) throw new Error('Some DNS targets are pending')
   }
+  const targets = new Map()
   for (const [name, line, kind, auto, file] of lines) {
     if (esa_only || kind !== EDGE_ONE || auto !== true) continue
-    const { default: edgeOne } = await import('./edgeOne.js'),
-      target = await edgeOne(file, zone, name, source[1], apply, req, wait)
-    if (target) await dnsSync(req, [[name, 'CNAME', target, line]], apply)
-    else {
-      await dnsLineEmpty(req, name, line)
+    const wildcard = name === '*.' + zone,
+      key = file + '/' + name
+    if (!targets.has(key)) {
+      const { default: setup } = wildcard
+        ? await import('./eo/wildcard.js')
+        : await import('./edgeOne.js')
+      targets.set(
+        key,
+        wildcard
+          ? await setup(file, zone, req, apply)
+          : await setup(file, zone, name, source[1], apply, req, wait, {
+              entry: ctx?.[2],
+              subnet: flat.find(([id]) => id === line)?.[2]
+            })
+      )
+    }
+    const target = targets.get(key)
+    if (target) {
+      const direct = cnameFilter(domain, flat, [[name, 'CNAME', target, line]])
+      if (direct.length)
+        await dnsSync(req, direct, apply, wildcard ? target : undefined)
+    } else {
+      if (!flat.some(([id]) => id === line)) await dnsLineEmpty(req, name, line)
       if (apply) {
         console.warn(
           'Default route active. Mainland route pending, rerun after verification.'

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { ruleSync, settingSync } from '../tool/lib/esa/config.js'
+import { ruleSync, settingSync } from 'lib/cloud/aliyun/esa/config.js'
 
 const SITE = [['SiteId', 1]],
   cacheSync = (call) =>

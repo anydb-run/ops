@@ -47,16 +47,11 @@ export const HOST = [
   encode = (codes, status) => Math.max(0, codes.indexOf(status)),
   decode = (codes, id) => codes[id] ?? codes[0],
   // Cloudflare identifiers are 128-bit UUIDs; BYTEA keeps all 16 bytes.
-  uuidBuf = (uuid) => {
-    const hex = String(uuid).replaceAll('-', '').toLowerCase(),
-      out = new Uint8Array(16)
+  uuidKey = (uuid) => {
+    const hex = String(uuid).replaceAll('-', '').toLowerCase()
     if (hex.length !== 32 || /[^0-9a-f]/.test(hex)) throw Error('Invalid UUID')
-    for (let i = 0; i < 16; ++i) {
-      out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-    }
-    return out
+    return hex
   },
-  uuidHex = (buf) => hexEnc(buf),
   uuidText = (buf) => {
     const hex = hexEnc(buf)
     return [

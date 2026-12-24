@@ -5,10 +5,14 @@ export default {
       ignoreDependencies: ['uuid'],
       entry: [
         'init.js',
-        'esa/*.js',
+        'tool/worker/unused.js',
+        'lib/cloud/*/*/edge/*.js',
         'tool/dns/ns.aliyun_to_huawei.js',
         'tool/esa/deploy.js',
         'tool/site/deploy.js',
+        'tool/site/cf.js',
+        'npm/site/dist.js',
+        'npm/site/init.js',
         'tool/easytier/setup.js',
         'nix/gen.js',
         'nix/build.js',
@@ -16,9 +20,13 @@ export default {
         'nix/setup/reset.js',
         'nix/setup/verify.js',
         'nix/deploy.js',
+        'nix/anydb.js',
         'nix/ssh.sync.js',
         'nix/update.js',
         'soft/deploy.js',
+        'soft/*/index.js',
+        'soft/*/update.js',
+        'soft/purge/token.js',
         'lib/nix/SOFT.js',
         'lib/net/easytier.js',
         'lib/cloud/aliyun/cdn.js',
@@ -34,10 +42,8 @@ export default {
         'new.js',
         'rm.js',
         'sqlInit.js',
-        'ops/src/index.js',
-        'ops/wrangler.js',
-        '_/tmpl/src/index.js',
-        '_/tmpl/wrangler.js'
+        '**/src/index.js',
+        '**/wrangler.js'
       ],
       project: ['**/*.js']
     }

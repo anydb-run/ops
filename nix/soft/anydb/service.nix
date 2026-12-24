@@ -3,6 +3,7 @@
   role,
   oomScore,
   description ? "AnyDB ${role}",
+  execArgs ? "--config /etc/anydb/${role}.nt",
   extraImports ? [],
   extraTmpfiles ? [],
   extraConditionPaths ? [],
@@ -68,7 +69,7 @@ in {
       LimitMEMLOCK = "infinity";
       TasksMax = "infinity";
       Environment = ["PATH=/run/current-system/sw/bin:/opt/bin" "RUST_LOG=info"];
-      ExecStart = "${bin} --config ${configFile}";
+      ExecStart = "${bin} ${execArgs}";
       ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
     } // extra;
   };

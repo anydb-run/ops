@@ -1,13 +1,20 @@
 import { PGlite } from '@electric-sql/pglite'
 import { beforeAll, afterAll, beforeEach } from 'bun:test'
-import { domainSync } from '../cf/ops/src/cert/DOMAIN.js'
-import { taskCacheClear } from '../cf/ops/src/cert/task.js'
+import { pgQ } from 'lib/db/pg.js'
+import { domainConfig } from '../cf/ops/src/cert/DOMAIN.js'
 import sqlWrap from './sqlWrap.js'
+
+export const domainSync = async (sql, conf) => {
+  const [args, resolve] = domainConfig(conf)
+  return resolve(
+    await pgQ(sql, 'SELECT * FROM cert.domain_sync($1::jsonb,$2::jsonb)', args)
+  )
+}
 
 export default () => {
   const db = new PGlite(),
     sql = sqlWrap(db),
-    query = (text, args) => sql.unsafe(text, args).values(),
+    query = (text, args) => pgQ(sql, text, args),
     sync = (
       names = ['example.org'],
       dns = () => {},
@@ -18,10 +25,11 @@ export default () => {
         sql,
         names.map((name) => [
           name,
-          ['huawei', 'dns', 'i18n.site@gmail.com', ['ak', 'sk'], dns],
+          ['huawei', 'dns', 'test@example.org', ['ak', 'sk'], dns],
           ids.map((id) => ['aliyun', 'cdn', 'xvc/' + id, ['ak', 'sk'], cdn])
         ])
       )
+  let reset_sql
   beforeAll(async () => {
     const ddl =
       (await Bun.file('cf/ops/src/cert/pg.sql').text()) +
@@ -32,16 +40,12 @@ export default () => {
     await db.exec(
       'ALTER TABLE cert.domain ALTER COLUMN id RESTART WITH 9007199254740993'
     )
-  }, 20000)
-  beforeEach(async () => {
     const tables = await query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema='cert'"
     )
-    await db.exec(
-      'TRUNCATE ' + tables.map(([name]) => 'cert.' + name).join(',')
-    )
-    taskCacheClear()
-  })
+    reset_sql = 'TRUNCATE ' + tables.map(([name]) => 'cert.' + name).join(',')
+  }, 20000)
+  beforeEach(() => db.exec(reset_sql))
   afterAll(() => db.close())
-  return [sql, query, sync]
+  return [sql, query, sync, db]
 }

@@ -1,7 +1,6 @@
-import bind from '../cf/ops/src/cert/cf/bind.js'
+import bindingJson from '../cf/ops/src/cert/cf/bind.js'
 import {
-  uuidBuf,
-  uuidHex,
+  uuidKey,
   uuidText,
   HOST,
   SSL,
@@ -18,21 +17,69 @@ import {
   derTag,
   derUtf8
 } from 'lib/acme/derEncode.js'
-import { certCronTick } from '../cf/ops/src/cert/step.js'
-import { workDue } from '../cf/ops/src/cert/cron.js'
-import { domainSync } from '../cf/ops/src/cert/DOMAIN.js'
-import { challengeTick, enqueue, ACME } from '../cf/ops/src/cert/challenge.js'
-import { saasSync, syncDue } from '../cf/ops/src/cert/saas.js'
-import { open } from 'lib/cloud/cloudflare/saas.js'
-import setup from './certDb.js'
+import { certCronTick as issue } from '../cf/ops/src/cert/step.js'
+import { tickClaim } from '../cf/ops/src/cert/cron.js'
+import { challengeTick as verify } from '../cf/ops/src/cert/challenge.js'
+import { syncDue } from '../cf/ops/src/cert/saas.js'
+import { pgOne, pgOne0 } from 'lib/db/pg.js'
+import setup, { domainSync } from './certDb.js'
+import summary from '../cf/ops/src/summary.js'
 
-const [sql, q, sync] = setup(),
-  certWorkDue = async (sql, min) => (await workDue(sql, min))[0],
+const [sql, q, sync, db] = setup(),
+  // Isolate one queue per test. The scheduled worker claims all three together.
+  certCronTick = async (db, domains, min, dep, rows) =>
+    issue(
+      db,
+      domains,
+      min,
+      rows ?? (await pgOne0(db, 'SELECT cert.acme_claim($1)', [min])),
+      dep
+    ),
+  challengeTick = async (db, domains, min, timeout, rows) =>
+    verify(
+      db,
+      domains,
+      min,
+      rows ?? (await pgOne0(db, 'SELECT cert.dns_batch($1)', [min])),
+      timeout
+    ),
+  workDue = (min) =>
+    pgOne(sql, 'SELECT acme,cf FROM cert.work_due($1,false)', [min]),
+  enqueue = (id, value, min, deadline) =>
+    q('SELECT cert.challenge_enqueue($1,1,$2,$3,$4)', [
+      id,
+      value,
+      min,
+      deadline
+    ]),
+  bind = async (saas, accounts) =>
+    new Map(
+      await q('SELECT * FROM cert.cf_bind($1::jsonb)', [
+        bindingJson(saas, accounts)
+      ])
+    ),
+  counter = () => {
+    let calls = 0
+    return [
+      {
+        unsafe: (text, args) => {
+          calls++
+          return sql.unsafe(text, args)
+        }
+      },
+      () => calls
+    ]
+  },
+  certWorkDue = async (min) => (await workDue(min))[0],
   remote = 'ffeeddcc-bbaa-4977-a234-56789abcdef0',
   zone = 'ffffffffffffffff0000000000000001',
-  bindOne = async (dom) =>
-    (await bind(sql, [[dom[1], 'site']], { site: [zone, 'user', 'key'] })).get(
-      dom[1]
+  saasSync = (request, [, name], min) =>
+    syncDue(
+      sql,
+      { site: [zone, 'user', 'key'] },
+      [[name, 'site']],
+      min,
+      request
     ),
   makeTestCertPem = (nb, na) => {
     const enc = new TextEncoder()
@@ -85,7 +132,7 @@ test('minute storage, bigint identity and constant live rows across renewals', a
         ['b', 'own' + i]
       ])
     await q('UPDATE cert.domain SET renew_ts=$1', [min])
-    expect(await certWorkDue(sql, min)).toBe(true)
+    expect(await certWorkDue(min)).toBe(true)
     await certCronTick(sql, domains, min, dep)
     expect(await q('SELECT state FROM cert.cert_job')).toEqual([[1]])
     await challengeTick(sql, domains, min)
@@ -94,7 +141,7 @@ test('minute storage, bigint identity and constant live rows across renewals', a
     await certCronTick(sql, domains, min + 2, dep)
     await challengeTick(sql, domains, min + 3)
     expect(records).toEqual(new Set(['"other"', '"shared"']))
-    expect(await certWorkDue(sql, min + 3)).toBe(false)
+    expect(await certWorkDue(min + 3)).toBe(false)
     expect(await q('SELECT expire_ts FROM cert.cert')).toEqual([
       [Date.UTC(2027, 2, 21) / 60000]
     ])
@@ -136,7 +183,7 @@ test('blocked DNS cleanup does not block publication or issuance elsewhere', asy
         })
       }
     )
-  await enqueue(sql, domains[0][0], ACME, 'old', 90, 99)
+  await enqueue(domains[0][0], 'old', 90, 99)
   await q('UPDATE cert.challenge_value SET owned=true')
   const dep = deps([['url', 'new']])
   await certCronTick(sql, domains, 100, dep)
@@ -184,8 +231,8 @@ test('failed orders discard payloads, then delete the job on the sixth timeout',
     min += 15 + delay
   }
   expect(await q('SELECT 1 FROM cert.cert_job')).toEqual([])
-  expect(await certWorkDue(sql, min - 1)).toBe(false)
-  expect(await certWorkDue(sql, min)).toBe(true)
+  expect(await certWorkDue(min - 1)).toBe(false)
+  expect(await certWorkDue(min)).toBe(true)
 })
 
 test('SaaS ownership never writes ACME and is released on activation', async () => {
@@ -202,15 +249,14 @@ test('SaaS ownership never writes ACME and is released on activation', async () 
         value: 'proof'
       }
     },
-    service = open(() => [row])
-  expect(await certWorkDue(sql, 1)).toBe(false)
-  const cf = await bindOne(domains[0])
-  await saasSync(sql, service, domains[0], cf, 1)
+    service = () => [row]
+  expect(await certWorkDue(1)).toBe(false)
+  await saasSync(service, domains[0], 1)
   await challengeTick(sql, domains, 1)
   expect(records.size).toBe(1)
   expect(await q('SELECT kind FROM cert.challenge_record_set')).toEqual([[2]])
   row.status = 'active'
-  await saasSync(sql, service, domains[0], cf, 6)
+  await saasSync(service, domains[0], 6)
   await challengeTick(sql, domains, 6)
   expect(records.size).toBe(0)
 })
@@ -227,7 +273,7 @@ test('an accepted deletion keeps ownership until a later read confirms absence',
       }
     }
   ])
-  await enqueue(sql, domains[0][0], ACME, 'old', 1, 2)
+  await enqueue(domains[0][0], 'old', 1, 2)
   await q('UPDATE cert.challenge_value SET owned=true')
   await challengeTick(sql, domains, 3)
   expect(await q('SELECT owned FROM cert.challenge_value')).toEqual([[true]])
@@ -247,7 +293,7 @@ test('temporary SaaS proof can be reissued after expiry on the same hostname ID'
       type: 'txt',
       value: 'first'
     },
-    provider = open(() => [
+    provider = () => [
       {
         id: remote,
         hostname: host[1],
@@ -255,14 +301,13 @@ test('temporary SaaS proof can be reissued after expiry on the same hostname ID'
         ssl: { status: 'pending_validation' },
         ownership_verification: proof
       }
-    ]),
-    cf = await bindOne(host)
-  await saasSync(sql, provider, host, cf, 1)
+    ]
+  await saasSync(provider, host, 1)
   await challengeTick(sql, domains, 1)
   await challengeTick(sql, domains, 61)
   expect(values.size).toBe(0)
   proof.value = 'second'
-  await saasSync(sql, provider, host, cf, 66)
+  await saasSync(provider, host, 66)
   await challengeTick(sql, domains, 66)
   expect(values).toEqual(new Set(['"second"']))
   expect(await q('SELECT 1 FROM cert.cf_cert')).toEqual([[1]])
@@ -295,7 +340,7 @@ test('removing the last distribution binding retires its active order', async ()
   expect(await q('SELECT 1 FROM cert.cert_job')).toEqual([])
   await challengeTick(sql, active, 2)
   expect(values.size).toBe(0)
-  expect(await certWorkDue(sql, 3)).toBe(false)
+  expect(await certWorkDue(3)).toBe(false)
 })
 
 test('uuid helpers round-trip bytes and keep provider status codes stable', () => {
@@ -304,8 +349,9 @@ test('uuid helpers round-trip bytes and keep provider status codes stable', () =
     '00000000000000000000000000000000',
     '8000000000000000ffffffffffffffff'
   ])
-    expect(uuidHex(uuidBuf(raw))).toBe(raw)
-  expect(uuidText(uuidBuf(remote))).toBe(remote)
+    expect(uuidKey(uuidText(Buffer.from(raw, 'hex')))).toBe(raw)
+  expect(uuidText(Buffer.from(uuidKey(remote), 'hex'))).toBe(remote)
+  expect(() => uuidKey('invalid')).toThrow('Invalid UUID')
   for (const states of [HOST, SSL]) {
     for (const state of states)
       expect(decode(states, encode(states, state))).toBe(state)
@@ -321,40 +367,42 @@ test('zone IDs are shared and stable, failed checks retire without leaving child
       [first[1], 'site'],
       [second[1], 'site']
     ],
-    ids = await bind(sql, rows, accounts),
-    reversed = await bind(sql, rows.toReversed(), accounts)
+    ids = await bind(rows, accounts),
+    reversed = await bind(rows.toReversed(), accounts)
   expect(ids.get(first[1])).toBe(reversed.get(first[1]))
   expect(await q('SELECT 1 FROM cert.cf_zone')).toEqual([[1]])
+  await q('UPDATE cert.cf_hostname SET next_ts=2000 WHERE id=$1', [
+    ids.get(second[1])
+  ])
   let calls = 0
-  const fail = open(() => {
-      calls++
-      throw Object.assign(Error('private'), { apiCode: 1404 })
-    }),
-    id = ids.get(first[1])
+  const fail = () => {
+    calls++
+    throw Object.assign(Error('private'), { apiCode: 1404 })
+  }
   for (const min of [1, 6, 16, 36, 76, 136]) {
-    await expect(saasSync(sql, fail, first, id, min)).rejects.toThrow('1404')
-    await saasSync(sql, fail, first, id, min)
+    await expect(saasSync(fail, first, min)).rejects.toThrow('1404')
+    await saasSync(fail, first, min)
   }
   expect(calls).toBe(6)
   expect(await q('SELECT 1 FROM cert.task_retry')).toEqual([])
-  const ok = open(() => [
+  const ok = () => [
     {
       hostname: first[1],
       id: remote,
       status: 'active',
       ssl: { status: 'active', method: 'http' }
     }
-  ])
-  await saasSync(sql, ok, first, id, 136 + 1440)
+  ]
+  await saasSync(ok, first, 136 + 1440)
   const [[uuid, h, s]] = await q(
     'SELECT uuid,f.status,s.status FROM cert.cf_hostname f JOIN cert.cf_cert s ON s.cf_hostname_id=f.id'
   )
   expect(uuidText(uuid)).toBe(remote)
   expect([h, s]).toEqual([2, 4])
-  await bind(sql, [rows[1]], accounts)
+  await bind([rows[1]], accounts)
   expect(await q('SELECT 1 FROM cert.cf_cert')).toEqual([])
   expect(await q('SELECT 1 FROM cert.cf_zone')).toEqual([[1]])
-  await bind(sql, [], {})
+  await bind([], {})
   for (const table of ['cf_hostname', 'cf_zone', 'task_retry', 'cf_cert'])
     expect(await q('SELECT 1 FROM cert.' + table)).toEqual([])
 })
@@ -363,7 +411,7 @@ test('DNS cleanup uses the same account after a domain is removed', async () => 
   const records = new Set(),
     dns = memory(records),
     domains = await sync(['old.test', 'kept.test'], dns)
-  await enqueue(sql, domains[0][0], ACME, 'old', 1, 100)
+  await enqueue(domains[0][0], 'old', 1, 100)
   await challengeTick(sql, domains, 1)
   expect(records.size).toBe(1)
   const kept = await sync(['kept.test'], dns)
@@ -376,13 +424,12 @@ test('a rotated ownership value waits for removal, then publishes on the next ch
   const records = new Set(),
     domains = await sync(undefined, memory(records), undefined, []),
     host = domains[0],
-    cf = await bindOne(host),
     owner = {
       name: '_cf-custom-hostname.' + host[1],
       type: 'txt',
       value: 'first'
     },
-    service = open(() => [
+    service = () => [
       {
         id: remote,
         hostname: host[1],
@@ -390,13 +437,13 @@ test('a rotated ownership value waits for removal, then publishes on the next ch
         ssl: { status: 'pending_validation' },
         ownership_verification: owner
       }
-    ])
-  await saasSync(sql, service, host, cf, 1)
+    ]
+  await saasSync(service, host, 1)
   await challengeTick(sql, domains, 1)
   owner.value = 'second'
-  await saasSync(sql, service, host, cf, 6)
+  await saasSync(service, host, 6)
   await challengeTick(sql, domains, 6)
-  await saasSync(sql, service, host, cf, 11)
+  await saasSync(service, host, 11)
   await challengeTick(sql, domains, 11)
   expect(records).toEqual(new Set(['"second"']))
 })
@@ -404,8 +451,8 @@ test('a rotated ownership value waits for removal, then publishes on the next ch
 test('concurrent shared-zone scans leave no orphaned bindings', async () => {
   const [a, b] = await sync(['one.test', 'two.test']),
     accounts = { site: [zone, 'user', 'key'] }
-  await bind(sql, [[a[1], 'site']], accounts)
-  await Promise.all([bind(sql, [], {}), bind(sql, [[b[1], 'site']], accounts)])
+  await bind([[a[1], 'site']], accounts)
+  await Promise.all([bind([], {}), bind([[b[1], 'site']], accounts)])
   expect(
     await q(
       'SELECT 1 FROM cert.cf_hostname f LEFT JOIN cert.cf_zone z ON f.zone_id=z.id WHERE z.id IS NULL'
@@ -417,7 +464,6 @@ test('concurrent shared-zone scans leave no orphaned bindings', async () => {
 test('the database wakes each issuer only when its own validity window opens', async () => {
   const domains = await sync(),
     host = domains[0],
-    cf = await bindOne(host),
     day = 1440,
     start = Date.UTC(2026, 11, 21) / 60000,
     end = Date.UTC(2027, 2, 21) / 60000,
@@ -425,31 +471,30 @@ test('the database wakes each issuer only when its own validity window opens', a
     issued = start + 14 * day
   await certCronTick(sql, domains, issued, dep)
   await certCronTick(sql, domains, issued + 1, dep)
-  const check = (opened) =>
-    open(() => [
-      {
-        id: remote,
-        hostname: host[1],
+  const check = (opened) => () => [
+    {
+      id: remote,
+      hostname: host[1],
+      status: 'active',
+      ssl: {
         status: 'active',
-        ssl: {
-          status: 'active',
-          method: 'http',
-          certificates: [
-            {
-              not_before: new Date(opened * 60000).toISOString(),
-              expires_on: new Date(end * 60000).toISOString()
-            }
-          ]
-        }
+        method: 'http',
+        certificates: [
+          {
+            not_before: new Date(opened * 60000).toISOString(),
+            expires_on: new Date(end * 60000).toISOString()
+          }
+        ]
       }
-    ])
-  await saasSync(sql, check(start), host, cf, issued)
+    }
+  ]
+  await saasSync(check(start), host, issued)
   const due = end - 9 * day
   expect(await q('SELECT renew_ts FROM cert.domain')).toEqual([[due]])
-  expect(await workDue(sql, due - 1)).toEqual([false, false])
-  expect(await workDue(sql, due)).toEqual([true, true])
-  await saasSync(sql, check(start), host, cf, due)
-  expect(await workDue(sql, due)).toEqual([true, false])
+  expect(await workDue(due - 1)).toEqual([false, false])
+  expect(await workDue(due)).toEqual([true, true])
+  await saasSync(check(start), host, due)
+  expect(await workDue(due)).toEqual([true, false])
   await certCronTick(sql, domains, due - 1, dep)
   expect(await q('SELECT 1 FROM cert.cert_job')).toEqual([])
   await certCronTick(sql, domains, due, dep)
@@ -458,13 +503,13 @@ test('the database wakes each issuer only when its own validity window opens', a
 
 test('stale zone credentials cannot starve later due hostnames', async () => {
   const names = ['a.test', 'b.test', 'c.test', 'd.test', 'e.test'],
-    domains = new Map((await sync(names)).map((dom) => [dom[1], dom])),
     saas = names.map((name, i) => [name, i < 4 ? 'old' : 'ok']),
     accounts = {
       old: ['0123456789abcdef0123456789abcdef', 'email', 'value'],
       ok: [zone, 'email', 'value']
     }
-  await bind(sql, saas, accounts)
+  await sync(names)
+  await bind(saas, accounts)
   const service = () => [
     {
       id: remote,
@@ -474,17 +519,17 @@ test('stale zone credentials cannot starve later due hostnames', async () => {
     }
   ]
   await expect(
-    syncDue(sql, { ok: accounts.ok }, saas, domains, 50, service)
+    syncDue(sql, { ok: accounts.ok }, saas, 50, service)
   ).rejects.toThrow('Cloudflare')
   expect(await q('SELECT count(*)::int FROM cert.task_retry')).toEqual([[4]])
-  await syncDue(sql, { ok: accounts.ok }, saas, domains, 51, service)
+  await syncDue(sql, { ok: accounts.ok }, saas, 51, service)
   expect(await q('SELECT status FROM cert.cf_cert')).toEqual([[4]])
 })
 
 test('enqueueing an existing value again adopts the new deadline', async () => {
   const [domain_id] = (await sync())[0]
-  await enqueue(sql, domain_id, ACME, 'v', 10, 20)
-  await enqueue(sql, domain_id, ACME, 'v', 30, 60)
+  await enqueue(domain_id, 'v', 10, 20)
+  await enqueue(domain_id, 'v', 30, 60)
   expect(await q('SELECT expire_ts FROM cert.challenge_value')).toEqual([[60]])
 })
 
@@ -523,5 +568,157 @@ test('a site added back after removal issues immediately', async () => {
   await sync([])
   expect(await q('SELECT 1 FROM cert.domain')).toEqual([])
   await sync()
-  expect(await certWorkDue(sql, 1)).toBe(true)
+  expect(await certWorkDue(1)).toBe(true)
+})
+
+test('one tick claims all queues and batches multiple orders and TXT values', async () => {
+  const [tracked, count] = counter(),
+    records = new Set(),
+    domains = await sync(['one.test', 'two.test'], memory(records)),
+    dep = deps([
+      ['a', 'first'],
+      ['b', 'second']
+    ])
+  const [acme, dns, cdn] = await tickClaim(tracked, 100)
+  expect(count()).toBe(1)
+  expect(acme.length).toBe(2)
+  expect(dns).toEqual([])
+  expect(cdn).toEqual([])
+  await certCronTick(tracked, domains, 100, dep, acme)
+  expect(count()).toBe(2)
+  expect(await q('SELECT count(*)::int FROM cert.acme_authorization')).toEqual([
+    [4]
+  ])
+  await challengeTick(tracked, domains, 100)
+  // One claim, one durable ownership update for the whole batch and one finish.
+  expect(count()).toBe(5)
+  expect(records).toEqual(new Set(['"first"', '"second"']))
+  await certCronTick(tracked, domains, 101, dep)
+  expect(count()).toBe(7)
+  await certCronTick(tracked, domains, 102, dep)
+  expect(count()).toBe(10)
+  const [empty, cleanup, uploads] = await tickClaim(tracked, 103)
+  expect(count()).toBe(11)
+  expect(empty).toEqual([])
+  expect(cleanup.length).toBe(2)
+  expect(uploads.length).toBe(2)
+  expect(uploads[0].slice(2)).toEqual([
+    expect.stringContaining('CERTIFICATE'),
+    'pem'
+  ])
+  await challengeTick(tracked, domains, 103, undefined, cleanup)
+  // Each DNS name must still be ours immediately before deleting its TXT values.
+  expect(count()).toBe(13)
+  expect(records.size).toBe(0)
+  expect((await tickClaim(tracked, 103)).slice(0, 3)).toEqual([[], [], []])
+  expect(count()).toBe(14)
+})
+
+test('an invalid authorization rolls back only its own order', async () => {
+  const domains = await sync(['one.test', 'two.test']),
+    dep = deps()
+  dep[0] = ([name]) => [
+    name,
+    'finalize',
+    [
+      ['a', 'ok'],
+      ['b', name === 'one.test' ? '' : 'valid']
+    ]
+  ]
+  await certCronTick(sql, domains, 100, dep)
+  expect(
+    await q(
+      'SELECT domain,state FROM cert.cert_job j JOIN cert.domain d ON d.id=j.domain_id ORDER BY domain'
+    )
+  ).toEqual([
+    ['one.test', 9],
+    ['two.test', 1]
+  ])
+  expect(await q('SELECT order_url FROM cert.acme_order')).toEqual([
+    ['two.test']
+  ])
+  expect(await q('SELECT count(*)::int FROM cert.challenge_value')).toEqual([
+    [2]
+  ])
+})
+
+test('a replaced DNS job ignores both late ownership and late completion', async () => {
+  const records = new Set(),
+    domains = await sync(undefined, memory(records)),
+    id = domains[0][0]
+  await enqueue(id, 'old', 1, 5)
+  const [, stale] = await tickClaim(sql, 1)
+  await enqueue(id, 'new', 2, 7)
+  await challengeTick(sql, domains, 1, undefined, stale)
+  expect(records.size).toBe(0)
+  const [[record, , , job]] = stale
+  await q('SELECT * FROM cert.dns_finish(1,$1::jsonb)', [
+    JSON.stringify([[record, job, 1, []]])
+  ])
+  expect(await q('SELECT 1 FROM cert.task_retry')).toEqual([])
+  expect(await q('SELECT next_ts FROM cert.dns_job')).toEqual([[2]])
+  await challengeTick(sql, domains, 3)
+  expect(records).toEqual(new Set(['"old"', '"new"']))
+})
+
+test('the dashboard reads both sections once and keeps the domain id exact', async () => {
+  await db.exec(await Bun.file('cf/ops/src/monitor/pg.sql').text())
+  const [tracked, count] = counter(),
+    [[id]] = await sync(),
+    result = await summary(tracked, [])
+  expect(count()).toBe(1)
+  expect(result.monitor).toEqual({ ok: true, host_li: [] })
+  expect(result.cert.domain_li[0].id).toBe(id)
+  expect(Object.keys(result.cert)).toEqual(['domain_li'])
+  const [[cert]] = await q('SELECT cert.view_state()')
+  expect(cert.domain_li[0].id).toBe(id)
+  expect(cert.saas).toEqual([])
+})
+
+test('a cold tick syncs identities and claims their work in one request', async () => {
+  const [tracked, count] = counter(),
+    dns = ['huawei', 'dns', 'owner', ['ak', 'sk'], memory(new Set())],
+    cdn = ['aliyun', 'cdn', 'owner', ['ak', 'sk'], () => {}],
+    [acme, , , , domains] = await tickClaim(tracked, 100, [
+      ['cold.test', dns, [cdn]]
+    ])
+  expect(count()).toBe(1)
+  expect(acme[0][1]).toBe(domains[0][0])
+  expect(domains[0][1]).toBe('cold.test')
+  expect(domains[0][3]).toBe(dns[3])
+  expect(domains[0][5][0][2]).toBe(cdn[4])
+  expect((await tickClaim(tracked, 100))[0]).toEqual([])
+  expect(count()).toBe(2)
+})
+
+test('a cancellation during a DNS read prevents an untracked TXT write', async () => {
+  const records = new Set(),
+    domains = await sync(undefined, memory(records)),
+    id = domains[0][0]
+  await enqueue(id, 'released', 100, 120)
+  const [, claimed] = await tickClaim(sql, 100)
+  await q('SELECT cert.challenge_release($1,1,100)', [id])
+  await challengeTick(sql, domains, 100, undefined, claimed)
+  expect(records.size).toBe(0)
+  await challengeTick(sql, domains, 102)
+  expect(await q('SELECT 1 FROM cert.challenge_value')).toEqual([])
+  expect(records.size).toBe(0)
+})
+
+test('a stale owned retry cannot re-add a released TXT or delete a renewed one', async () => {
+  const records = new Set(),
+    domains = await sync(undefined, memory(records)),
+    id = domains[0][0]
+  await enqueue(id, 'proof', 100, 120)
+  await q('UPDATE cert.challenge_value SET owned=true')
+  const [, publish] = await tickClaim(sql, 100)
+  await q('SELECT cert.challenge_release($1,1,101)', [id])
+  await challengeTick(sql, domains, 100, undefined, publish)
+  expect(records.size).toBe(0)
+  records.add('"proof"')
+  const [, cleanup] = await tickClaim(sql, 102)
+  await enqueue(id, 'proof', 103, 125)
+  await challengeTick(sql, domains, 102, undefined, cleanup)
+  expect(records.has('"proof"')).toBe(true)
+  expect(await q('SELECT expire_ts FROM cert.challenge_value')).toEqual([[125]])
 })

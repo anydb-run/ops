@@ -1,64 +1,58 @@
+import mapLimit from 'lib/async/mapLimit.js'
 import { CDN_SYNC } from 'lib/cdn/provider.js'
-import { pgE, pgOne, pgQ, pgTx } from 'lib/db/pg.js'
-import { exhausted, retryAt } from '../retry.js'
+import { pgE } from 'lib/db/pg.js'
 import { CDN_CRED, CDN_FN, CDN_ID, DOM_CDN_LI, DOM_NAME } from '../DOMAIN.js'
-import { CDN_SYNC as CDN_TASK, taskClear, taskFail, taskId } from '../task.js'
 
-export const cdnCronTick = async (sql, domains, min) => {
-  const targets = new Map(),
-    managed = domains.map((dom) => dom[DOM_NAME]),
-    lease = min + 2
-  for (const dom of domains)
-    for (const cdn of dom[DOM_CDN_LI])
-      targets.set(String(cdn[CDN_ID]), [dom[DOM_NAME], cdn])
-  const rows = await pgQ(
-      sql,
-      'SELECT job_id,job_cdn,job_crt,job_key FROM cert.cdn_claim($1,$2,4)',
-      [min, lease]
-    ),
-    task_type_id = await taskId(sql, CDN_TASK)
-  await Promise.all(
-    rows.map(async ([id, cdn_id, crt, key]) => {
-      const hit = targets.get(String(cdn_id))
-      try {
-        const [domain, cdn] = hit,
-          provider = cdn[CDN_FN](...cdn[CDN_CRED])
-        if (!crt) throw Error('Missing certificate')
-        await provider[CDN_SYNC]({ domain, crt, key, managed, min })
-        if (
-          await pgOne(
-            sql,
-            'DELETE FROM cert.cdn_job WHERE id=$1 AND next_ts=$2 RETURNING id',
-            [id, lease]
-          )
-        )
-          await taskClear(sql, task_type_id, cdn_id)
-      } catch {
-        await pgTx(sql, async (tx) => {
-          // The lease fences stale generations before an attempt is counted.
-          const row = await pgOne(
-            tx,
-            'SELECT cdn_id FROM cert.cdn_job WHERE id=$1 AND next_ts=$2 FOR UPDATE',
-            [id, lease]
-          )
-          if (!row) return
-          const prior =
-            (await taskFail(tx, task_type_id, row[0], !crt ? 2 : 4)) - 1
-          if (exhausted(prior)) {
-            await pgE(tx, 'DELETE FROM cert.cdn_job WHERE id=$1', [id])
-            await pgE(tx, 'UPDATE cert.cdn SET reconcile_ts=$1 WHERE id=$2', [
-              retryAt(min, prior),
-              row[0]
-            ])
-            await taskClear(tx, task_type_id, row[0])
-          } else
-            await pgE(tx, 'UPDATE cert.cdn_job SET next_ts=$2 WHERE id=$1', [
-              id,
-              retryAt(min, prior)
-            ])
-        })
-        console.error('CDN retry cdn_job=' + id)
+const MAX_SYNC = 4,
+  NO_CERT = 2,
+  FAILED = 4,
+  account = (open, keys) => {
+    const domains = []
+    let provider
+    return [
+      domains,
+      async (domain, crt, key) => {
+        provider ??= open(...keys)
+        await provider[CDN_SYNC]({ domain, crt, key, domains })
       }
-    })
-  )
+    ]
+  },
+  run = async (targets, [id, cdn_id, crt, key]) => {
+    try {
+      if (!crt || !key) throw Error('Missing certificate')
+      const [domain, sync] = targets.get(String(cdn_id))
+      await sync(domain, crt, key)
+      return [String(id), 0]
+    } catch {
+      console.error('CDN retry cdn_job=' + id)
+      return [String(id), !crt || !key ? NO_CERT : FAILED]
+    }
+  }
+
+export const cdnCronTick = async (sql, domains, min, rows) => {
+  if (!rows.length) return
+  // The config decoder interns credentials. Distinguish services sharing a key.
+  const targets = new Map(),
+    accounts = new Map(),
+    claimed = new Set(rows.map(([, id]) => String(id)))
+  for (const dom of domains) {
+    for (const cdn of dom[DOM_CDN_LI]) {
+      const id = String(cdn[CDN_ID]),
+        open = cdn[CDN_FN],
+        keys = cdn[CDN_CRED]
+      if (!claimed.has(id)) continue
+      if (!accounts.has(keys)) accounts.set(keys, new Map())
+      const clients = accounts.get(keys)
+      if (!clients.has(open)) clients.set(open, account(open, keys))
+      const [scope, sync] = clients.get(open)
+      scope.push(dom[DOM_NAME])
+      targets.set(id, [dom[DOM_NAME], sync])
+    }
+  }
+  const results = await mapLimit(rows, MAX_SYNC, run.bind(null, targets))
+  await pgE(sql, 'SELECT cert.cdn_finish($1,$2,$3::jsonb)', [
+    min,
+    min + 2,
+    JSON.stringify(results)
+  ])
 }

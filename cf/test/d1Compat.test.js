@@ -179,6 +179,12 @@ describe('ops/cf D1-style in-process SQL binding compatibility', () => {
       chunk_map = await anydbBundleLoad(worker_dir, bundled),
       manifest = anydbManifestBuild('ops', opsWrangler, bundled, chunk_map, 7)
     try {
+      const code = [...chunk_map.values()]
+        .map((bytes) => new TextDecoder().decode(bytes))
+        .join('\n')
+      expect(code).toContain('cloudflare:sockets')
+      expect(code).not.toContain('node:net')
+      expect(code).not.toContain('node:tls')
       expect(bundled[BUNDLE_BYTES]).toBeGreaterThan(0)
       expect(bundled[BUNDLE_FILE_LI].length).toBeGreaterThan(0)
       expect(manifest.chunk_li.length).toBe(bundled[BUNDLE_FILE_LI].length)

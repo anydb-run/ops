@@ -36,6 +36,19 @@ export const BUNDLE_ENTRY = 0,
   BUNDLE_BYTES = 2,
   BUNDLE_GZIP = 3,
   BUNDLE_FILE_LI = 4,
+  workerBuild = (entry, outdir, minify = true) =>
+    Bun.build({
+      entrypoints: [entry],
+      outdir,
+      target: 'node',
+      format: 'esm',
+      splitting: true,
+      minify,
+      conditions: ['workerd', 'worker'],
+      metafile: !outdir,
+      external: ['cloudflare:*', 'node:*'],
+      plugins: [NODE_PREFIX_PLUGIN]
+    }),
   workerBundle = async (
     worker_dir,
     entry_rel = 'src/index.js',
@@ -43,17 +56,7 @@ export const BUNDLE_ENTRY = 0,
   ) => {
     const dist_dir = join(worker_dir, out_dir)
     await rm(dist_dir, { recursive: true, force: true })
-    const res = await Bun.build({
-      entrypoints: [join(worker_dir, entry_rel)],
-      outdir: dist_dir,
-      target: 'node',
-      format: 'esm',
-      splitting: true,
-      minify: true,
-      conditions: ['workerd', 'worker'],
-      external: ['cloudflare:*', 'node:*'],
-      plugins: [NODE_PREFIX_PLUGIN]
-    })
+    const res = await workerBuild(join(worker_dir, entry_rel), dist_dir)
     if (!res.success) {
       const msg = res.logs.map((item) => String(item)).join('\n')
       throw new Error('Worker bundle failed:\n' + msg)

@@ -1,13 +1,13 @@
-import api from 'lib/cloud/aliyun/esaApi.js'
-import { certList } from 'lib/cloud/aliyun/esaCert.js'
+import clientOpen from 'lib/cloud/aliyun/esa/open.js'
+import certList, { usable } from 'lib/cloud/aliyun/esa/list.js'
 import esaSite from 'lib/cloud/aliyun/esaSite.js'
 import domainClean from 'lib/dns/domainClean.js'
-import { dnsSync } from './dns.js'
-import b2Rules from './b2.js'
-import optimize, { routeSync } from './optimize.js'
-import record from './record.js'
-import routine from './routine.js'
-import until from './until.js'
+import { dnsSync } from 'lib/cloud/huawei/dns/record.js'
+import b2Rules from 'lib/cloud/aliyun/esa/b2.js'
+import optimize, { routeSync } from 'lib/cloud/aliyun/esa/optimize.js'
+import record from 'lib/cloud/aliyun/esa/record.js'
+import routine from 'lib/cloud/aliyun/esa/redirect.js'
+import until from 'lib/retry/until.js'
 
 const siteReady = async (call, req, domain, apply) => {
     const site = await esaSite(call, domain),
@@ -37,15 +37,18 @@ const siteReady = async (call, req, domain, apply) => {
   certCheck = async (call, site_id, name_li) => {
     const missing = new Set(name_li)
     for await (const page of certList(call, site_id)) {
-      for (const [, , , , , names] of page)
+      for (const row of page) {
+        const [, , , status, names] = row
+        if (!usable(status)) continue
         for (const name of names) missing.delete(name)
+      }
       if (!missing.size) return
     }
     if (missing.size) throw new Error('Waiting for Worker certificate sync')
   }
 
-export default async (domain, acct, name_li, source, req, apply) => {
-  const call = api(acct[0], acct[1]),
+export default async (domain, file, name_li, source, req, apply) => {
+  const call = await clientOpen(file),
     {
       SiteId: id,
       PlanName: plan,
@@ -58,7 +61,7 @@ export default async (domain, acct, name_li, source, req, apply) => {
     ? await routine(call, domain, apply)
     : undefined
   if (name_li.includes(domain)) {
-    await optimize(call, id, domain, route, apply, plan)
+    await optimize(call, id, domain, route, apply, plan, source)
     await b2Rules(call, id, domain, source, apply)
   } else if (route)
     await routeSync(call, [['SiteId', id]], apply, route, domain)

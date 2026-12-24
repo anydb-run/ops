@@ -1,11 +1,14 @@
-import { siteRequest } from '../tool/lib/site/cf/edge.js'
+import { siteRequest } from 'lib/cloud/cloudflare/zone.js'
 import { expect, test } from 'bun:test'
 import {
   phasePlan,
   siteRules,
   zoneSettingsSync
 } from '../tool/lib/site/cf/rules.js'
-import { hostnamePlan, hostnameCheck } from '../tool/lib/site/cf/hostname.js'
+import {
+  hostnamePlan,
+  hostnameCheck
+} from 'lib/cloud/cloudflare/saas/hostname.js'
 import { challengeChange } from 'lib/cloud/huawei/dnsFetch.js'
 
 const domain = 'example.org',
@@ -55,7 +58,7 @@ test('edge and browser TTLs match and ignore dots in the bucket name', async () 
   expect(rules.get('http_request_transform')).toHaveLength(1)
   expect(cache.action_parameters.browser_ttl.mode).toBe('respect_origin')
   expect(ttl.map((r) => r.action_parameters['max-age'].value)).toEqual([
-    60, 86400, 300, 31536000
+    60, 86400, 300, 60
   ])
   for (const row of ttl) {
     const params = row.action_parameters
@@ -63,17 +66,26 @@ test('edge and browser TTLs match and ignore dots in the bucket name', async () 
       ...params['max-age'],
       cloudflare_only: true
     })
-    expect(row.expression).toEndWith('http.response.code in {200 206 304}')
+    expect(row.expression).toEndWith(
+      row.ref.endsWith('_ttl_404')
+        ? 'http.response.code eq 404'
+        : 'http.response.code in {200 206 304}'
+    )
   }
-  const [home, stable, dotted, other] = ttl.map((r) => r.expression)
+  const [home, stable, page] = ttl.map((r) => r.expression)
   expect(home).toContain('http.request.uri.query eq "1"')
   expect(stable).toContain('"/favicon.ico"')
   expect(stable).toContain('"/robots.txt"')
-  expect(dotted).toContain('substring(http.request.uri.path, 14) contains "."')
-  expect(dotted).toContain('and not (substring')
-  expect(other).toContain(
-    'not (substring(http.request.uri.path, 14) contains ".")'
+  expect(page).toContain('not (substring')
+  expect(page).toContain(') ne "/B.js"')
+  expect(page).not.toContain('raw.http.request.uri.path')
+  expect(page).not.toContain('contains "."')
+  const assets = new Map(await siteRules(domain, [base, null])).get(
+    'http_response_cache_settings'
   )
+  expect(assets.map((r) => r.action_parameters['max-age'].value)).toEqual([
+    31536000, 60
+  ])
   const rows = ttl.map((row, i) => ({ ...row, id: String(i) }))
   expect(
     await phasePlan(

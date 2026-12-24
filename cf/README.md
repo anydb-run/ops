@@ -1,17 +1,21 @@
 # Cloudflare Worker
 
-在仓库根目录运行。首次发布运维 Worker 时加 `--sql` 初始化数据库，后续发布可省略。
+在仓库根目录运行。首次发布或修改数据库函数、触发器后，用 `--sql` 先初始化数据库，再发布 Worker。只改 Worker 代码时可省略。
 
 ```sh
 ./cf/deploy.js ops --sql
 ./cf/deploy.js ops
 ```
 
-发布 `ops` 前，脚本根据[站点配置](../tool/site/README.md)生成 `conf/cert/DOMAIN.js`。请直接修改站点配置。定时任务负责续期和证书分发，指纹相同则跳过。
+- 发布 `ops` 前，[配置脚本](../tool/lib/site/cert.js)从私有 [站点配置](../tool/site/README.md)收集账号、域名和线路。直接维护 `conf/`，无需生成源码。
 
-发布后访问 `/monitor` 查看节点状态，访问 `/cert` 查看证书和同步结果。
+- 访问 `/` 一次查询节点和域名概要。访问 `/monitor` 查看节点状态，访问 `/cert` 查看证书和同步结果。
+- [定时任务](ops/src/scheduled.js)每轮只打开一次 `OPS` 连接。监控和证书共用连接，Cloudflare 托管证书的成功或失败状态写回后才可释放。
+- 每轮探测用 [monitor.ping_save](ops/src/monitor/pg.sql) 一次同步地址并保存结果。每天 UTC 零点随本轮写入清理过期记录。
+- [cert.tick](ops/src/cert/pg.sql) 一次领取签发、DNS 验证和分发任务，首次调用同时同步站点配置。外部请求在事务提交后执行，结果按队列批量回写。
 
-- `./cf/new.js demo` 创建 Worker。
+- `./cf/new.js demo` 创建 Worker。加 `--pg pg/ops` 后，生成的两个入口都导入默认绑定 `_/db/pg/HYPERDRIVE.js`。
+- 发布打包启用 `workerd`、`worker` 条件，数据库驱动优先使用进程内绑定，需要 TCP 时使用 `cloudflare:sockets`。
 - `./cf/sqlInit.js ops` 单独初始化数据库。
 - `./cf/rm.js demo` 删除已发布的 Worker。
 
@@ -25,7 +29,8 @@
 - [Cloudflare SaaS](../lib/cloud/cloudflare/saas.js) 使用[托管证书](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/plans/)。区域编号自动入库，多个站点共享同一区域。主机名状态、托管证书状态和失败重试[分表保存](ops/src/cert/cf/pg.sql)，不保存托管证书私钥。运维 Worker 创建缺失的主机名。
 - 访问 `/cert`，在 `saas` 查看主机名和证书状态。两项均为 `active` 即可使用。时间戳以 Unix 分钟计。
 
-部署脚本从私有账号配置读取邮箱和全局密钥，使用 [Worker Secret](https://developers.cloudflare.com/workers/configuration/secrets/) 绑定 `CF_SAAS`。定时任务通过 `fetch` 调用 Cloudflare API。密钥或区域变更后重新发布，必要时用 `./cf/deploy.js ops --refresh-saas` 强制更新绑定。全局密钥拥有账号级权限，仅给可信的运维 Worker 使用。
+- [部署脚本](../tool/lib/site/cf/secret.js)校验配置大小，使用[批量接口](https://developers.cloudflare.com/api/workers/secrets/methods/bulk-edit/)同步 `OPS_CONFIG`、`CF_SAAS` 和 `CERT_CLEAN`，分别提供站点与签发配置、托管证书账号和腾讯云清理范围。已有 Worker 在发布代码前更新，首次创建后再写入。配置未变且绑定都在时跳过。手动改过远端密钥时用 `./cf/deploy.js ops --refresh-saas` 强制同步。
+- 本次升级用 `./cf/deploy.js ops --sql` 更新数据库函数。只打包或手动上传脚本不会配置密钥，其他运行环境需要单独注入。
 
 ## 续签与清理
 
@@ -43,20 +48,7 @@ DNS 由[独立任务](ops/src/cert/challenge.js)处理，每分钟分别领取�
 
 ## 新增证书平台
 
-每个平台在 `lib/cloud/<服务商>/` 下实现一个文件，导出 `open`，通过 [provider](../lib/cdn/provider.js) 返回同步和清理操作。
+- 平台模块放在 `lib/cloud/<服务商>/`。签发和分发按需加载，平台内部处理分页、时间、状态与绑定检查。
 
-- 同步接收 `{ domain, min }`。上传证书时另传 `crt`、`key` 和 `managed`，托管证书只需上次的主机名编号 `previous` 和验证时间 `last`。返回 `[[绑定数, 解绑数, 跳过数], 可选的远端状态, 可选的主机名验证值]`。
-- 清理接收毫秒时间戳。无需清理的平台复用默认实现。
-
-## 根域名拉平
-
-- 按[站点配置](../tool/site/README.md#根域名拉平)选择根域名线路。首次运行前核对华为云权威服务器和现有记录，确认两种地址都能用站点域名完成 HTTPS 握手。用 `./cf/deploy.js ops --sql` 初始化并发布，后续只改配置时重新发布即可。
-- 每分钟从 [flat.route](ops/src/flat/pg.sql) 最多领取 4 条线路，每次并行处理 2 条。同一批次内每个根域名只查询一次区域和初始记录，变更后单独回读核验。
-- 大陆兜底线路每 2 分钟、分区运营商线路每 3 分钟、全网默认线路每 5 分钟安排一次检查。到期任务按时间和编号排队，实际间隔受积压和重试影响。增加线路前，按每类线路数除以检查周期估算每分钟的任务量，给失败重试留出余量。
-- 每条线路同时查 A 和 AAAA。整批网络请求共用 20 秒超时。先用 Google 公共 DNS，失败且未超时时尝试阿里公共 DNS。大陆查询需回显指定网段。网络错误、截断、地址无效或缺少 IPv4 时保留旧记录。
-- 新线路直接创建 A 和 AAAA。已有线路只接管同一根域名、同一线路、目标匹配且标记为 `ops-site` 或 `ops-esa` 的 CNAME。原地改为 A，另建 AAAA，标记为 `ops-flat`，缓存 120 秒。手动记录、未完成的变更和未知归属会阻止写入。
-- 后续按地址集合比较，变更时整组替换。回读确认后才清理该线路的受管重复记录。连续两轮收到带权威 SOA 的 IPv6 空答复，才撤下受管 AAAA。
-- 将 `flat.route.zone_id` 关联到 `flat.zone.id`，按 `apex` 和 `line` 查看最近成功分钟 `ok_ts`、下次执行分钟 `next_ts` 和租约截止分钟 `lease_ts`。`err` 为 1 表示解析失败，2 表示华为云操作未确认。失败从 1 分钟起退避，最长 30 分钟。检查日志中的 `cron flat ok`，并核对公网 A、AAAA、CNAME 和 HTTPS。
-- 停用时移除对应的 `FLATTEN` 项并重新发布。等租约到期且任务退出后再改线上记录。停用保留最后的地址。
-  - 缩减分区时先确认大陆兜底可用，再撤下停用线路的 `ops-flat` A 和 AAAA。若保留旧记录，该分区仍会优先使用旧地址。
-  - 要恢复 CNAME，先核对目标和记录归属，仅撤下该线路受管的 AAAA，再将受管 A 原地改回原目标的 CNAME 并恢复 `ops-site` 标记。遇到重复或人工记录时先核实。
+- [同步接口](../lib/cdn/provider.js)接收 `domain`。上传传入 `crt`、`key` 和同批域名 `domains`，托管证书传入 `min`、`previous` 和 `last`。返回值依次为操作计数、可选的远端状态和主机名验证值。
+- [清理任务](../lib/cdn/README.md)每天 UTC 00:17 读取云端清单。按服务和账号合并域名，传入毫秒时间戳和受管范围。无需清理的平台省略该操作。

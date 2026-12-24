@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { derToPem } from 'lib/acme/b64.js'
 import { certFingerprint } from 'lib/acme/x509.js'
-import { certSync } from 'lib/cloud/aliyun/esaCert.js'
-import { dnsSync } from '../tool/lib/esa/dns.js'
-import optimize from '../tool/lib/esa/optimize.js'
+import certSync from 'lib/cloud/aliyun/esa/sync.js'
+import { dnsSync } from 'lib/cloud/huawei/dns/record.js'
+import optimize from 'lib/cloud/aliyun/esa/optimize.js'
 
 const DOMAIN = 'example.org',
   WILD = '*.' + DOMAIN,
@@ -105,6 +105,7 @@ test('ESA certificate renewal skips identical fingerprints and reuses the manage
         Name: p.Name,
         Type: p.Type,
         Id: 'managed',
+        Status: 'OK',
         FingerprintSha256: (await certFingerprint(p.Certificate)).toUpperCase()
       }
     }
@@ -211,8 +212,11 @@ test('optimization keeps HTTP/3 and skips all writes on replay', async () => {
     RuleName: 'ops-static',
     CacheDeceptionArmor: 'on',
     ServeStale: 'on',
-    EdgeCacheMode: 'follow_origin',
-    BrowserCacheMode: 'follow_origin'
+    EdgeCacheMode: 'override_origin',
+    BrowserCacheMode: 'override_origin',
+    EdgeCacheTtl: '300',
+    BrowserCacheTtl: '300',
+    EdgeStatusCodeCacheTtl: '404=60'
   })
   expect(image).toMatchObject({ Enable: 'on', AutoAvif: 'on', AutoWebp: 'on' })
   expect(write_li).not.toContain('UpdateTieredCache')

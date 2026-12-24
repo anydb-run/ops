@@ -1,20 +1,14 @@
-const runScheduled = async (controller, env, ctx) => {
+const runScheduled = async (controller, env) => {
   const { default: scheduled } = await import('./scheduled.js')
-  await scheduled(controller, env, ctx)
+  await scheduled(controller, env)
 }
 
 export default {
-  fetch: async (request, env, ctx) => {
+  fetch: async (request, env) => {
     const { default: fetch } = await import('./fetch.js')
-    return await fetch(request, env, ctx)
+    return fetch(request, env)
   },
   scheduled: (controller, env, ctx) => {
-    if (Math.floor(controller.scheduledTime / 60000) % 1440 === 17)
-      ctx.waitUntil(
-        import('./cert/cdn/cleanup.js').then(({ sweep }) =>
-          sweep(controller.scheduledTime, env.CERT_CLEAN)
-        )
-      )
-    ctx.waitUntil(runScheduled(controller, env, ctx))
+    ctx.waitUntil(runScheduled(controller, env))
   }
 }

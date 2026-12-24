@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { BUNDLE_DIR, BUNDLE_ENTRY, BUNDLE_FILE_LI } from './bundle.js'
 import { workerNameFromPath } from './worker.js'
+import { DEFAULT_HD_BINDING } from '../db/pg/binding.js'
 
 const BUNDLE_SCHEMA_VER = 1,
   bindingLiBuild = (cfg) => {
@@ -21,9 +22,9 @@ const BUNDLE_SCHEMA_VER = 1,
       const hd_li = Array.isArray(hd_raw) ? hd_raw : [hd_raw]
       for (const item of hd_li) {
         if (typeof item === 'string') {
-          pushBinding('HYPERDRIVE', 'default', false)
+          pushBinding(DEFAULT_HD_BINDING, 'default', false)
         } else {
-          const name = item.binding ?? 'HYPERDRIVE'
+          const name = item.binding ?? DEFAULT_HD_BINDING
           pushBinding(name, item.db_name ?? item.name ?? name.toLowerCase())
         }
       }

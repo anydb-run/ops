@@ -57,10 +57,14 @@
       layout = (import ./boot/layout.nix) false;
       hostLayout = builtins.listToAttrs (map (host: let
         rawLvSize = host.raw_lv_size or "";
+        rootLvSize = host.root_lv_size or "";
+        rawLvCnt = host.raw_lv_cnt or (if rawLvSize == "" then 0 else 1);
       in {
         name = host.name;
         value = {
           raw_lv_size = rawLvSize;
+          root_lv_size = rootLvSize;
+          raw_lv_cnt = rawLvCnt;
           volumes = (import ./boot/layout.nix) (rawLvSize != "");
         };
       }) hosts);

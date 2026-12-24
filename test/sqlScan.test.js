@@ -1,3 +1,4 @@
+import pgConnUrl from 'lib/db/pgConnUrl.js'
 import { CF_GLOBAL_KEY, CF_TOKEN } from 'conf/cloud/cloudflare/i18n.site.js'
 import { describe, expect, test } from 'bun:test'
 import { readFile, rm } from 'node:fs/promises'
@@ -10,7 +11,7 @@ import {
   BUNDLE_GZIP,
   workerBundle
 } from '_/lib/bundle.js'
-import { pgConnUrl, workerSqlConfResolve } from '_/lib/sqlInit.js'
+import { workerSqlConfResolve } from '_/lib/sqlInit.js'
 import { SQL_FILE, SQL_STMT_LI, sqlDirScan, sqlSplit } from 'lib/db/sqlScan.js'
 
 describe('sqlSplit', () => {
@@ -42,7 +43,6 @@ describe('sqlDirScan', () => {
     const file_li = await sqlDirScan(join(import.meta.dirname, '../cf/ops/src'))
     expect(file_li.map((item) => item[SQL_FILE])).toEqual([
       'cert/pg.sql',
-      'flat/pg.sql',
       'monitor/pg.sql',
       'cert/cdn/pg.sql',
       'cert/cf/pg.sql'

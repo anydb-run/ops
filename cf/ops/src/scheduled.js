@@ -1,45 +1,41 @@
-const monitorRun = async (scheduled_time, sql) => {
-    const { pingCronRun } = await import('./monitor/ping.js')
-    await pingCronRun(scheduled_time, sql)
-  },
-  certRun = async (scheduled_time, secret, ctx, sql) => {
-    const { certCronLazy } = await import('./cert/cron.js')
-    return await certCronLazy(scheduled_time, secret, ctx, sql)
-  },
-  cdnRun = async (scheduled_time, sql) => {
-    const { cdnCronLazy } = await import('./cert/cdn/cron.js')
-    return await cdnCronLazy(scheduled_time, sql)
-  },
-  flatRun = async (sql) => {
-    const { flatTick } = await import('./flat/cron.js')
-    await flatTick(sql)
-  },
-  dnsRun = async (min, sql) => {
-    const { default: run } = await import('./cert/challenge.js')
-    await run(min, sql)
-  }
+import OPS from '_/db/pg/OPS.js'
+import nowMin, { MIN_PER_DAY } from 'lib/time/nowMin.js'
+import config from './config.js'
 
-// One connection per tick: the tasks share the serialized handle.
-export default async (controller, env, ctx) => {
-  const scheduled_time = controller.scheduledTime,
-    min = Math.floor(scheduled_time / 60000),
-    { default: OPS } = await import('_/db/pg/OPS.js')
-  await OPS(async (sql) => {
-    const task_li = [
-        ['monitor', monitorRun(scheduled_time, sql)],
-        ['cert', certRun(scheduled_time, env.CF_SAAS, ctx, sql)],
-        ['cdn', cdnRun(scheduled_time, sql)],
-        ['dns', dnsRun(min, sql)],
-        ['flat', flatRun(sql)]
-      ],
-      res_li = await Promise.allSettled(task_li.map(([, p]) => p))
-    res_li.forEach((res, idx) => {
-      const label = task_li[idx][0]
-      if (res.status === 'rejected') {
-        console.error('cron ' + label + ' failed: ' + res.reason.message)
-        return
-      }
-      console.log('cron ' + label + ' ok')
-    })
-  })
+const isolated = async (name, task) => {
+    try {
+      await task()
+    } catch {
+      console.error('cron ' + name + ' failed')
+    }
+  },
+  CLEAN_MINUTE = 17
+
+export default async (controller, env) => {
+  const ms = controller.scheduledTime,
+    [sites, saas, acme, hosts] = config(env.OPS_CONFIG),
+    pending = [
+      isolated('database', () =>
+        OPS(async (sql) => {
+          await Promise.all([
+            isolated('monitor', async () => {
+              const { pingCronRun } = await import('./monitor/ping.js')
+              await pingCronRun(ms, sql, undefined, hosts)
+            }),
+            isolated('cert', async () => {
+              const { certCronLazy } = await import('./cert/cron.js')
+              await certCronLazy(sql, ms, env.CF_SAAS, sites, saas, acme)
+            })
+          ])
+        })
+      )
+    ]
+  if (nowMin(ms) % MIN_PER_DAY === CLEAN_MINUTE)
+    pending.push(
+      isolated('cleanup', async () => {
+        const { default: cleanup } = await import('./cert/cdn/cleanup.js')
+        await cleanup(ms, env.CERT_CLEAN, sites)
+      })
+    )
+  await Promise.all(pending)
 }

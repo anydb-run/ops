@@ -1,40 +1,74 @@
-import { SAAS } from 'conf/cert/DOMAIN.js'
 import { pgOne } from 'lib/db/pg.js'
 import nowMin from 'lib/time/nowMin.js'
-import OPS from '_/db/pg/OPS.js'
-import { certDomainLi } from './DOMAIN.js'
+import { domainConfig } from './DOMAIN.js'
 
-export const workDue = (sql, min) =>
-    pgOne(
-      sql,
-      `SELECT
-    EXISTS(SELECT FROM cert.retry_jobs($1))
-    OR EXISTS(SELECT FROM cert.cert_job WHERE state<>9 AND (next_ts<=$1 OR expire_ts<=$1))
-    OR EXISTS(SELECT FROM cert.renewal_domains($1,1)),
-    EXISTS(SELECT FROM cert.cf_hostname WHERE next_ts<=$1)
-    OR ($2 AND NOT EXISTS(SELECT FROM cert.cf_hostname))`,
-      [min, SAAS.length > 0]
-    ),
-  certCronLazy = async (ms, secret, ctx, sql) => {
-    const min = nowMin(ms),
-      work = async (sql) => {
-        const domains = await certDomainLi(sql),
-          [acme, cf] = await workDue(sql, min)
-        if (secret && (cf || min % 60 === 0)) ctx.waitUntil(cfRun(min, secret))
-        if (!acme) return false
-        const { certCronTick } = await import('./step.js')
-        await certCronTick(sql, domains, min)
-        return true
-      }
-    return sql ? work(sql) : OPS(work)
-  }
+let cache, source
 
-const cfRun = async (min, secret) => {
+const run = async (name, task) => {
   try {
-    const { default: run } = await import('./saas.js')
-    await run(min, secret)
-    console.log('cron saas ok')
+    await task()
   } catch {
-    console.error('cron saas failed')
+    console.error('Certificate ' + name + ' task failed')
   }
 }
+
+export const tickClaim = async (sql, min, conf, saas = []) => {
+    const args = [min, saas.length > 0]
+    if (!conf) return pgOne(sql, 'SELECT * FROM cert.tick($1,$2)', args)
+    const [params, resolve] = domainConfig(conf),
+      [acme, dns, cdn, cf, bindings] = await pgOne(
+        sql,
+        'SELECT * FROM cert.tick($1,$2,$3::jsonb,$4::jsonb)',
+        [...args, ...params]
+      )
+    return [acme, dns, cdn, cf, resolve(bindings)]
+  },
+  certCronLazy = async (sql, ms, secret, sites, saas, acme_account) => {
+    const min = nowMin(ms),
+      [acme, dns, cdn, cf, loaded] = await tickClaim(
+        sql,
+        min,
+        cache && source === sites ? null : sites,
+        saas
+      ),
+      domains = loaded ?? cache
+    cache = domains
+    source = sites
+    // All database users must settle before the outer OPS callback returns.
+    const tasks = []
+    if (secret && (cf || min % 60 === 0))
+      tasks.push(
+        run('saas', async () => {
+          const { syncDue } = await import('./saas.js')
+          await syncDue(sql, JSON.parse(secret), saas, min)
+        })
+      )
+    if (acme.length)
+      tasks.push(
+        run('acme', async () => {
+          const { certCronTick, dependencies } = await import('./step.js')
+          await certCronTick(
+            sql,
+            domains,
+            min,
+            acme,
+            dependencies(acme_account)
+          )
+        })
+      )
+    if (dns.length)
+      tasks.push(
+        run('dns', async () => {
+          const { challengeTick } = await import('./challenge.js')
+          await challengeTick(sql, domains, min, dns)
+        })
+      )
+    if (cdn.length)
+      tasks.push(
+        run('cdn', async () => {
+          const { cdnCronTick } = await import('./cdn/sync.js')
+          await cdnCronTick(sql, domains, min, cdn)
+        })
+      )
+    await Promise.all(tasks)
+  }

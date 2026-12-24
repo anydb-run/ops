@@ -12,8 +12,8 @@ import {
 import { LINE_CN, LINE_DEFAULT } from 'conf/cloud/huawei/dns.js'
 import { siteConfig, siteFiles } from '../tool/lib/site/load.js'
 import { lineRecords } from '../tool/lib/site/deploy.js'
-import { downloadBase } from '../tool/lib/site/b2.js'
-import { certSource } from '../tool/lib/site/cert.js'
+import { downloadBase } from 'lib/cloud/backblaze/b2/bucket.js'
+import makeConfig from '../tool/lib/site/cert.js'
 
 const domain = 'example.org',
   dns = 'cloud/huawei/global/demo.js',
@@ -103,14 +103,15 @@ test('DNS plans isolate the two apex lines and skip unready providers', () => {
   expect(lineRecords(site[4], [])).toHaveLength(0)
 })
 
-test('certificate bindings retain CDN and deduplicate repeated account paths', () => {
-  const code = certSource([site])
-  expect(code.match(/from 'conf\/cloud\/aliyun\/demo\/_\.js'/g)).toHaveLength(1)
-  expect(code).toContain(
-    'cdnAliyun(ACCOUNT_1, MAIL_1), esaAliyun(ACCOUNT_1, MAIL_1)'
-  )
-  expect(code).not.toContain('backblaze')
-  expect(code).not.toContain('cloudflare')
+const certSource = (sites) =>
+  makeConfig(sites, async () => ({ ACCOUNT: 'sample', default: ['id', 'key'] }))
+
+test('certificate bindings retain both providers and share one account', async () => {
+  const [accounts, bindings, saas] = await certSource([site])
+  expect(accounts).toHaveLength(2)
+  expect(bindings).toEqual([[domain, 0, 1, true]])
+  expect(saas).toEqual([[domain, 'provider.org']])
+  expect(JSON.stringify(accounts)).not.toMatch(/backblaze|cloudflare/)
 })
 
 test('B2 uses the native download endpoint with a fixed bucket prefix', () => {
@@ -124,13 +125,27 @@ test('B2 uses the native download endpoint with a fixed bucket prefix', () => {
   expect(() => downloadBase(storage, endpoint.replace('001', '002'))).toThrow()
 })
 
-test('flattening only accepts apex lines with an explicit mainland subnet', () => {
+test('flattening only accepts apex lines with an explicit mainland subnet', async () => {
   const lines = [
       [LINE_CN, 'cn.example.net', '219.141.136.0/24'],
       [LINE_DEFAULT, 'fallback.example.net', '']
     ],
     make = (flat) => siteConfig(domain, [dns, [apex, wild]], false, flat)
-  expect(certSource([make(lines)])).toContain(JSON.stringify(lines))
+  expect(await certSource([make(lines)])).toHaveLength(3)
+  const { default: flatConfig } = await import('../soft/flat/config.js')
+  expect(
+    await flatConfig([make(lines)], async () => ({ default: ['id', 'key'] }))
+  ).toEqual([
+    [
+      domain,
+      ['id', 'key'],
+      [
+        [...lines[0], EDGE_ESA],
+        [...lines[1], EDGE_CF_SAAS]
+      ],
+      ['/']
+    ]
+  ])
   for (const invalid of [
     [lines[0], lines[0]],
     [[LINE_CN, domain, '']],
@@ -140,7 +155,7 @@ test('flattening only accepts apex lines with an explicit mainland subnet', () =
     expect(() => make(invalid)).toThrow()
 })
 
-test('asset domains use the parent DNS zone and never issue apex certificates', () => {
+test('asset domains use the parent DNS zone and never issue apex certificates', async () => {
   const account = 'cloud/tencent/demo.js',
     route = (name, cname) => [
       name,
@@ -148,17 +163,17 @@ test('asset domains use the parent DNS zone and never issue apex certificates', 
         [LINE_DEFAULT, cf],
         [LINE_CN, [EDGE_ONE, account, cname]]
       ],
-      [ACTION_ASSET, demoAccount, endpoint, 30]
+      [ACTION_ASSET, demoAccount, endpoint, null]
     ],
     demoAccount = 's3/backblaze/demo.js',
     asset = siteConfig(domain, [dns, [route('0', null)]])
   expect(asset[0]).toBe('0.' + domain)
   expect(asset[8]).toBe(domain)
-  expect(asset[5]).toEqual([demoAccount, endpoint, null, 30])
+  expect(asset[5]).toEqual([demoAccount, endpoint, null])
   expect(lineRecords(asset[4], [], 'edge.example.net')).toEqual([
     ['0.' + domain, 'CNAME', 'edge.example.net', LINE_DEFAULT]
   ])
-  expect(certSource([site, asset])).toBe(certSource([site]))
+  expect(await certSource([site, asset])).toEqual(await certSource([site]))
   const ready = siteConfig(domain, [dns, [route('0', 'cdn.example.net')]])
   expect(lineRecords(ready[4], [], 'edge.example.net')[1]).toEqual([
     '0.' + domain,
@@ -174,4 +189,14 @@ test('asset domains use the parent DNS zone and never issue apex certificates', 
       [LINE_CN, 'edge.example.net', '123.1.2.0/24']
     ])
   ).toThrow()
+})
+
+test('a rotated Worker secret resolves a new snapshot and malformed input never falls back', async () => {
+  const { default: decode } = await import('../cf/ops/src/config.js')
+  const raw = JSON.stringify([await certSource([site]), [], []]),
+    first = decode(raw)
+  expect(decode(raw)).toBe(first)
+  expect(first[0][0][2].map(([, service]) => service)).toEqual(['cdn', 'esa'])
+  expect(() => decode('private-invalid-json')).toThrow('Invalid OPS_CONFIG')
+  expect(decode(raw.replace('sample', 'rotated'))).not.toBe(first)
 })

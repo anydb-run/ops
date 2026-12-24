@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
+import { BOOT_PATH } from 'conf/site/_/cache.js'
+import { BUCKET_PREFIX } from 'conf/site/_/base.js'
 import sha256Hex from 'lib/crypto/sha256Hex.js'
-import { REMOVE_RESPONSE_HEADER_LI } from '../b2.js'
+import cache from 'lib/cloud/cloudflare/cdn/cache.js'
+import cfHeader from 'lib/cloud/cloudflare/cdn/header.js'
 
 const equal = (row, desired) =>
     Object.keys(desired).every((key) =>
@@ -12,9 +15,9 @@ const equal = (row, desired) =>
     } catch (err) {
       if (err.status !== 404 || err.apiCode !== 10003) throw err
     }
-  },
-  remove = (names) =>
-    Object.fromEntries(names.map((name) => [name, { operation: 'remove' }]))
+  }
+
+export { phaseRead }
 
 export const phasePlan = async (zone, phase, desired) => {
     const current = await phaseRead(zone, phase),
@@ -61,40 +64,24 @@ export const phasePlan = async (zone, phase, desired) => {
         action_parameters,
         enabled: true
       }),
-      // Only the root gets a cache-key marker. Other paths start with "/" and trim to "".
+      common = '/file/' + BUCKET_PREFIX,
+      origin =
+        prefix === common + domain
+          ? JSON.stringify(common) + ', http.host'
+          : JSON.stringify(prefix),
+      // The homepage is the sole special key. Other objects use their URL path.
       uri = {
         path: {
           expression:
-            index === null
-              ? `concat("${prefix}", http.request.uri.path)`
-              : `concat("${prefix}", wildcard_replace(http.request.uri.path, "/", "/${index}"))`
+            index === null && prefix !== common + domain
+              ? `concat(${origin}, http.request.uri.path)`
+              : `concat(${origin}, wildcard_replace(http.request.uri.path, "/", "/${index ?? 'index.html'}"))`
         },
         query: {
           expression:
             'trim(substring(wildcard_replace(http.request.uri.path, "/", "1"), 0, 1), "/")'
         }
-      },
-      // Cache response rules see the rewritten path, including the bucket name.
-      path = `substring(http.request.uri.path, ${prefix.length})`,
-      stable =
-        path +
-        ' in {"/favicon.ico" "/favicon.svg" "/robots.txt" "/apple-touch-icon.png" "/site.webmanifest" "/manifest.webmanifest"}',
-      dotted = path + ' contains "."',
-      file = 'http.request.uri.query eq "" and ',
-      ttl = (key, label, value, when) =>
-        rule(
-          'ttl_' + key,
-          label,
-          'set_cache_control',
-          {
-            'max-age': { operation: 'set', value, cloudflare_only: false },
-            's-maxage': { operation: 'set', value, cloudflare_only: true }
-          },
-          when + ' and http.response.code in {200 206 304}'
-        ),
-      headers = REMOVE_RESPONSE_HEADER_LI.filter(
-        (key) => key !== 'server' && !key.startsWith('x-amz-')
-      )
+      }
     return [
       [
         'http_request_transform',
@@ -104,7 +91,7 @@ export const phasePlan = async (zone, phase, desired) => {
         'http_response_headers_transform',
         [
           rule('headers', '清理源站响应头', 'rewrite', {
-            headers: remove([...headers, 'speculation-rules'])
+            headers: cfHeader()
           })
         ]
       ],
@@ -117,23 +104,49 @@ export const phasePlan = async (zone, phase, desired) => {
             'set_cache_settings',
             { cache: true, browser_ttl: { mode: 'respect_origin' } },
             'http.request.method in {"GET" "HEAD"}'
-          )
+          ),
+          ...(index === null
+            ? []
+            : [
+                rule(
+                  'boot',
+                  '启动脚本不缓存',
+                  'set_cache_settings',
+                  { cache: false },
+                  'raw.http.request.uri.path eq ' + JSON.stringify(BOOT_PATH)
+                )
+              ])
         ]
       ],
       [
         'http_response_cache_settings',
-        [
-          ttl('home', '首页 1 分钟', 60, 'http.request.uri.query eq "1"'),
-          ttl('stable', '站点图标与元数据 1 天', 86400, file + stable),
-          ttl(
-            'file',
-            '带点路径 5 分钟',
-            300,
-            file + dotted + ' and not (' + stable + ')'
-          ),
-          ttl('other', '无点路径 1 年', 31536000, file + 'not (' + dotted + ')')
-        ]
+        cache(rule, index === null, prefix.length)
       ],
+      ...(index === null
+        ? []
+        : [
+            [
+              'http_request_dynamic_redirect',
+              [
+                rule(
+                  'slash',
+                  '去掉路径末尾斜杠',
+                  'redirect',
+                  {
+                    from_value: {
+                      status_code: 301,
+                      target_url: {
+                        expression:
+                          'concat("https://", http.host, trim_end(http.request.uri.path, "/"))'
+                      },
+                      preserve_query_string: true
+                    }
+                  },
+                  'http.request.uri.path ne "/" and ends_with(http.request.uri.path, "/")'
+                )
+              ]
+            ]
+          ]),
       [
         'http_config_settings',
         [

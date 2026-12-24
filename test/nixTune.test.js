@@ -270,6 +270,38 @@ test('grows LVM raw LV up to RAW_LV_SIZE without undoing manual root shrink', as
     calls = await read(join(dir, 'calls'))
     expect(calls).not.toContain('lvextend')
     expect(calls).toContain('btrfs filesystem resize max /')
+
+    // Dual Option A raw LVs with explicit ROOT_LV_SIZE=90G preserves free PE!
+    write(join(dir, 'calls'), '')
+    shellRun(
+      `RAW_LV_SIZE=75G
+       ROOT_LV_SIZE=90G
+       RAW_LV_CNT=2
+       pvs() { echo '  /dev/sda4'; }
+       readlink() { echo '/dev/sda4'; }
+       lsblk() {
+         if [[ $2 == -dnro && $3 == PKNAME ]]; then echo 'sda'
+         else echo 'disk gpt'; fi
+       }
+       lvs() {
+         case "$*" in
+           *anydb_raw0*) echo '80530636800' ;;
+           *anydb_raw1*) echo '80530636800' ;;
+           *vg0/root*) echo '96636764160' ;;
+           *) return 1 ;;
+         esac
+       }
+       vgs() { echo '9395240960'; }
+       lvextend() { echo "lvextend $*" >> calls; }
+       btrfs() { echo "btrfs $*" >> calls; }
+       pvresize() { echo "pvresize $*" >> calls; }
+       sgdisk() { echo "sgdisk $*" >> calls; }
+       growpart() { echo "growpart $*" >> calls; }
+       ${script}`,
+      dir
+    )
+    calls = await read(join(dir, 'calls'))
+    expect(calls).not.toContain('lvextend')
   })
 })
 

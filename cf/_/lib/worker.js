@@ -1,4 +1,5 @@
-import cfReq from './api.js'
+import cfReq from 'lib/cloud/cloudflare/api.js'
+import { DEFAULT_HD_BINDING } from '../db/pg/binding.js'
 
 const LEAD_DOT_RE = /^\.\//,
   LEAD_CF_RE = /^cf\//,
@@ -9,7 +10,6 @@ const LEAD_DOT_RE = /^\.\//,
   DEFAULT_MAIN = 'src/index.js',
   DEFAULT_COMPAT_DATE = '2026-12-21',
   DEFAULT_COMPAT_FLAGS = ['nodejs_compat'],
-  DEFAULT_HD_BINDING = 'HYPERDRIVE',
   routeUrlFromEntry = (entry) => {
     const raw = typeof entry === 'string' ? entry : entry.pattern
     if (!raw) return ''

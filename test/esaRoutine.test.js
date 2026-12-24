@@ -1,11 +1,10 @@
 import { expect, test } from 'bun:test'
 import sha256Hex from 'lib/crypto/sha256Hex.js'
-import build from '../tool/lib/esa/build.js'
-import routine from '../tool/lib/esa/routine.js'
+import routine, { redirectCode } from 'lib/cloud/aliyun/esa/redirect.js'
 
 const DOMAIN = 'example.org',
   NAME = 'redirect-example-org',
-  CODE = await build('apexRedirect.js', DOMAIN)
+  CODE = await redirectCode(DOMAIN)
 
 test('redirect drops the HTTP host and port and preserves path and query', async () => {
   const { default: edge } = await import(
@@ -19,7 +18,7 @@ test('redirect drops the HTTP host and port and preserves path and query', async
 
 test('compiled redirect handles multi-label sites and preserves the serialized path', async () => {
   const domain = 'example.com.cn',
-    code = await build('apexRedirect.js', domain),
+    code = await redirectCode(domain),
     { default: edge } = await import(
       'data:text/javascript;base64,' + btoa(code)
     )

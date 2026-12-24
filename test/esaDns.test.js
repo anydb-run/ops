@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { LINE_CN, LINE_DEFAULT } from 'conf/cloud/huawei/dns.js'
-import { dnsLineEmpty, dnsSync } from '../tool/lib/esa/dns.js'
+import { dnsLineEmpty, dnsSync } from 'lib/cloud/huawei/dns/record.js'
 
 const DOMAIN = 'example.org',
   AUTH = '_esaauth.' + DOMAIN,

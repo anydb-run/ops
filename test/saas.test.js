@@ -1,5 +1,7 @@
-import { expect, test } from 'bun:test'
-import api from '_/lib/api.js'
+import { describe, expect, test } from 'bun:test'
+import { syncDue } from '../cf/ops/src/cert/saas.js'
+import setup from './certDb.js'
+import api from 'lib/cloud/cloudflare/api.js'
 import { CDN_CLEAN, CDN_SYNC } from 'lib/cdn/provider.js'
 import { open as cdn } from 'lib/cloud/aliyun/cdn.js'
 import { open as esa } from 'lib/cloud/aliyun/esa.js'
@@ -24,11 +26,12 @@ const domain = 'example.org',
     throw Error('unexpected request')
   }
 
-test('all certificate providers expose sync and clean', () => {
+test('only providers owning uploads expose cleanup', () => {
   for (const open of [cdn, esa, saas]) {
     const service = open('id', 'key')
     expect(service[CDN_SYNC]).toBeFunction()
-    expect(service[CDN_CLEAN]).toBeFunction()
+    if (open === saas) expect(service[CDN_CLEAN]).toBeUndefined()
+    else expect(service[CDN_CLEAN]).toBeFunction()
   }
 })
 
@@ -44,7 +47,7 @@ test('active managed certificates are read only and use the earliest expiry', as
     Date.UTC(2030, 0, 1) / 60000 - 9 * 1440,
     null
   ])
-  expect(await service[CDN_CLEAN]()).toEqual([0, 0])
+  expect(service[CDN_CLEAN]).toBeUndefined()
 })
 
 test('validation retry is rate limited per hostname and carries no PEM', async () => {
@@ -154,4 +157,68 @@ test('the summary must not override the actual thirty-day leaf', async () => {
     ])
   const [, state] = await service[CDN_SYNC]({ domain, min: start / 60000 })
   expect(state[4]).toBe(start / 60000 + 27 * 1440)
+})
+
+describe('managed certificate database batches', () => {
+  const [sql, q, sync] = setup(),
+    zone = 'ff00112233445566778899aabbccddee',
+    accounts = { zone: [zone, 'mail', 'private-secret'] },
+    names = ['one.test', 'two.test', 'three.test'],
+    saas_li = names.map((name) => [name, 'zone'])
+
+  test('one binding/claim and one write handle mixed results without credentials', async () => {
+    await sync(names)
+    await q(
+      'ALTER TABLE cert.cf_hostname ALTER COLUMN id RESTART WITH 9007199254740993'
+    )
+    const calls = [],
+      trace = {
+        unsafe: (text, args) => {
+          calls.push([text, args])
+          return sql.unsafe(text, args)
+        }
+      },
+      read = (_, path) => {
+        const hostname = path.split('=')[1]
+        if (hostname === names[1])
+          throw Object.assign(Error('private'), { apiCode: 1404 })
+        return [{ ...row, hostname, id: zone }]
+      }
+    await expect(syncDue(trace, accounts, saas_li, 60, read)).rejects.toThrow(
+      '1404'
+    )
+    expect(calls).toHaveLength(2)
+    expect(JSON.stringify(calls)).not.toContain('private-secret')
+    expect(await q('SELECT count(*)::integer FROM cert.cf_cert')).toEqual([[2]])
+    expect(
+      await q(`SELECT d.domain,r.err,r.attempt,h.next_ts FROM cert.cf_hostname h
+      JOIN cert.domain d ON d.id=h.domain_id JOIN cert.task_retry r ON r.subject_id=h.id`)
+    ).toEqual([[names[1], 1404, 1, 65]])
+    await syncDue(trace, accounts, saas_li, 61, fail)
+    expect(calls).toHaveLength(3)
+  })
+
+  test('a superseded claim cannot write a certificate or a challenge', async () => {
+    await sync([domain])
+    await syncDue(sql, accounts, [[domain, 'zone']], 60, async () => {
+      await q('SELECT * FROM cert.cf_claim(65,70,4,NULL)')
+      return [
+        {
+          ...row,
+          id: zone,
+          status: 'pending',
+          ownership_verification: {
+            name: '_cf-custom-hostname.' + domain,
+            type: 'txt',
+            value: 'stale'
+          }
+        }
+      ]
+    })
+    expect(await q('SELECT check_ts,next_ts FROM cert.cf_hostname')).toEqual([
+      [null, 70]
+    ])
+    expect(await q('SELECT 1 FROM cert.cf_cert')).toEqual([])
+    expect(await q('SELECT 1 FROM cert.challenge_value')).toEqual([])
+  })
 })

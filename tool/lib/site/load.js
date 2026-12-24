@@ -1,3 +1,4 @@
+import { configLoad } from 'lib/conf.js'
 import { basename } from 'node:path'
 import {
   ACTION_ASSET,
@@ -10,7 +11,7 @@ import {
   EDGE_CF_SAAS
 } from 'conf/site/_.js'
 import { LINE_CN, LINE_DEFAULT, LINE_LI } from 'conf/cloud/huawei/dns.js'
-import { routineName } from '../esa/routine.js'
+import { routineName } from 'lib/cloud/aliyun/esa/redirect.js'
 
 const ROOT = import.meta.dirname + '/../../../conf',
   DOMAIN =
@@ -27,7 +28,6 @@ const ROOT = import.meta.dirname + '/../../../conf',
   }
 
 export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
-  configLoad = (file) => import(ROOT + '/' + file),
   siteFiles = (cwd) => {
     const file_li = Array.from(new Bun.Glob('*.js').scanSync({ cwd }))
       .filter((file) => file !== '_.js')
@@ -67,12 +67,9 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
             /^https:\/\/s3\.[a-z0-9-]+\.backblazeb2\.com\/[a-z0-9][a-z0-9.-]+[a-z0-9]$/.test(
               base
             ) &&
-            (asset
-              ? Number.isSafeInteger(index) && index > 0
-              : /^[\w-]+\.html$/.test(index)),
+            (asset ? index === null : /^[\w-]+\.html$/.test(index)),
           'Invalid B2 site'
         )
-        if (asset) source = [account, base, null, index]
       } else
         check(
           host === WILDCARD &&
@@ -90,8 +87,12 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
         seen.add(line)
         if (kind === EDGE_ONE) {
           check(
-            asset &&
-              line === LINE_CN &&
+            (asset
+              ? line === LINE_CN
+              : cname === true &&
+                (host === APEX
+                  ? line !== LINE_DEFAULT
+                  : line === LINE_DEFAULT)) &&
               (cname === null ||
                 cname === true ||
                 (typeof cname === 'string' &&
@@ -100,7 +101,13 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
             'Invalid EdgeOne binding'
           )
           fileCheck(path, 'cloud/tencent/')
-          line_li.push([asset_host, line, kind, cname, path])
+          line_li.push([
+            asset_host ?? (host === APEX ? domain : '*.' + domain),
+            line,
+            kind,
+            cname,
+            path
+          ])
           continue
         }
         if (kind === EDGE_ESA) {
@@ -126,7 +133,9 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
         line_li.push([
           asset_host ?? (host === APEX ? domain : '*.' + domain),
           line,
-          kind
+          kind,
+          undefined,
+          path
         ])
       }
       check(seen.has(LINE_DEFAULT), 'Missing default DNS line')
