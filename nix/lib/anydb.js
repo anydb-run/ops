@@ -207,7 +207,32 @@ const PLANE_ORDER = ['control', 'data', 'bulk'],
   sortedHosts = (host_li) =>
     [...host_li].sort((a, b) => a[HOST_NAME].localeCompare(b[HOST_NAME])),
   anydbSeedHostLi = (srv_host_li, seed_max = ANYDB_DEFAULT_SEED_MAX) =>
-    sortedHosts(srv_host_li).slice(0, Math.max(1, seed_max))
+    sortedHosts(srv_host_li).slice(0, Math.max(1, seed_max)),
+  hostPlaneAddrLi = (host, net_cfg, port, plane, opts = {}) => {
+    const ch_li = hostChannelLi(host, net_cfg, opts),
+      matched = ch_li.filter((ch) => ch.planes.includes(plane)),
+      source = matched.length > 0 ? matched : ch_li,
+      addr_set = new Set()
+    for (const ch of source) {
+      addr_set.add(formatHostPort(ch.ip, port))
+    }
+    return Array.from(addr_set)
+  },
+  endpointNtLines = (ep_li, indent = '  ') => {
+    const lines = []
+    for (const ep of ep_li) {
+      lines.push(
+        indent + '-',
+        indent + '  addr: ' + ep.addr,
+        indent + '  net_class: ' + ep.net_class,
+        indent + '  planes:',
+        ...ep.planes.map((p) => indent + '    - ' + p),
+        indent + '  nic_group: ' + ep.nic_group,
+        indent + '  weight: ' + ep.weight
+      )
+    }
+    return lines
+  }
 
 export const anydbIpModeResolve = (net_cfg = {}) => {
     const mode = net_cfg?.ip_mode || ANYDB_IP_MODE_V4
@@ -244,9 +269,9 @@ export const anydbIpModeResolve = (net_cfg = {}) => {
       if (!dedup_map.has(key)) dedup_map.set(key, ep)
     }
     const sorted = Array.from(dedup_map.values()).sort((a, b) => {
-      if (a.addr !== b.addr) return a.addr.localeCompare(b.addr)
+      if (a.addr !== b.addr) return a.addr < b.addr ? -1 : 1
       if (a.net_class !== b.net_class) {
-        return a.net_class.localeCompare(b.net_class)
+        return a.net_class < b.net_class ? -1 : 1
       }
       return a.nic_group - b.nic_group
     })
@@ -313,31 +338,6 @@ export const anydbIpModeResolve = (net_cfg = {}) => {
     if (idx < 0) return sorted.slice(0, width)
     const start = Math.floor(idx / width) * width
     return sorted.slice(start, start + width)
-  },
-  hostPlaneAddrLi = (host, net_cfg, port, plane, opts = {}) => {
-    const ch_li = hostChannelLi(host, net_cfg, opts),
-      matched = ch_li.filter((ch) => ch.planes.includes(plane)),
-      source = matched.length > 0 ? matched : ch_li,
-      addr_set = new Set()
-    for (const ch of source) {
-      addr_set.add(formatHostPort(ch.ip, port))
-    }
-    return Array.from(addr_set)
-  },
-  endpointNtLines = (ep_li, indent = '  ') => {
-    const lines = []
-    for (const ep of ep_li) {
-      lines.push(
-        indent + '-',
-        indent + '  addr: ' + ep.addr,
-        indent + '  net_class: ' + ep.net_class,
-        indent + '  planes:',
-        ...ep.planes.map((p) => indent + '    - ' + p),
-        indent + '  nic_group: ' + ep.nic_group,
-        indent + '  weight: ' + ep.weight
-      )
-    }
-    return lines
   },
   anydbPeersEnvBuild = (host_li, net_cfg = {}) => {
     const v4_set = new Set(),

@@ -34,19 +34,25 @@ import { confTargetLi } from '../cf/ops/src/monitor/HOST.js'
 import {
   ANYDB_DEFAULT_SEED_MAX,
   ANYDB_DEFAULT_WITNESS_CNT,
+  ANYDB_IP_MODE_DUAL,
+  ANYDB_IP_MODE_V4,
+  ANYDB_IP_MODE_V6,
+  ANYDB_MAX_NODE_ENDPOINTS,
   ANYDB_PROD_EC_K,
   ANYDB_PROD_EC_M,
   ANYDB_PROD_SET_WIDTH,
   anydbCompactNtBuild,
   anydbEcProfileResolve,
+  anydbEndpointLiBuild,
   anydbErasureSetHosts,
+  anydbIpModeResolve,
   anydbNodeNtBuild,
   anydbPeersEnvBuild,
   anydbSrvNtBuild,
   anydbWitnessHostLi,
   formatHostPort
 } from '../nix/lib/anydb.js'
-import { elfArchCheck, elfArchRead } from '../nix/lib/anydbOps.js'
+import { elfArchCheck, elfArchRead, sshHostIp } from '../nix/lib/anydbOps.js'
 import nixGen, {
   GEN_HOSTS,
   VPS_CONNTRACK_BUCKETS,
@@ -175,6 +181,8 @@ describe('host tree and nix config helpers', () => {
     expect(compact_nt).toContain('max_job_cnt: 4')
     expect(compact_nt).toContain('bottommost_level: 6')
     expect(node_nt).not.toContain('10.88.')
+    expect(srv0_nt).not.toContain('10.88.')
+    expect(peers_env).not.toContain('10.88.')
     expect(srv0_nt).toContain('admin_uds: /run/anydb/admin.sock')
     expect(srv0_nt).toContain('path: /dev/anydb/raw0')
     expect(srv0_nt).toContain('path: /dev/anydb/raw1')
@@ -482,6 +490,8 @@ describe('host tree and nix config helpers', () => {
     expect(rust_srv_nix).toContain('ExecReload =')
     expect(rust_srv_nix).toContain('LimitMEMLOCK = "infinity";')
     expect(anydb_base_nix).toContain('anydb-peers-fw')
+    expect(anydb_base_nix).toContain('pkgs.nftables')
+    expect(anydb_base_nix).toContain('0x616e6462')
     expect(compact_nix).toContain('./service.nix')
     expect(compact_nix).toContain('--conf-dir /etc/anydb')
     expect(compact_nix).not.toContain('easytier')
@@ -624,5 +634,180 @@ describe('host tree and nix config helpers', () => {
     expect(formatHostPort('198.51.100.1', 9001)).toBe('198.51.100.1:9001')
     expect(formatHostPort('2001:db8::1', 9001)).toBe('[2001:db8::1]:9001')
     expect(formatHostPort('[2001:db8::1]', 9001)).toBe('[2001:db8::1]:9001')
+  })
+
+  test('supports ip_mode ipv4/ipv6/dual, extra_ip_li multi-channel rendering, DaemonCfg compatibility, and EasyTier isolation', () => {
+    const mkHost = (name, v4, v6) => [
+        name,
+        v4,
+        24,
+        '198.51.100.254',
+        v6,
+        64,
+        'fe80::1',
+        ARCH_X64,
+        VIRT_KVM,
+        22
+      ],
+      srv_li = [
+        mkHost('srv-0', '198.51.100.11', '2001:db8::11'),
+        mkHost('srv-1', '198.51.100.12', '2001:db8::12'),
+        mkHost('srv-2', '198.51.100.13', '2001:db8::13')
+      ],
+      cmp = mkHost('cmp-0', '198.51.100.20', '2001:db8::20'),
+      base_net = { rpc_port: 9000, compact_port: 9310, use_public_ip: true }
+
+    expect(anydbIpModeResolve()).toBe(ANYDB_IP_MODE_V4)
+    expect(anydbIpModeResolve({ ip_mode: ANYDB_IP_MODE_V6 })).toBe(
+      ANYDB_IP_MODE_V6
+    )
+    expect(anydbIpModeResolve({ ip_mode: ANYDB_IP_MODE_DUAL })).toBe(
+      ANYDB_IP_MODE_DUAL
+    )
+    expect(() => anydbIpModeResolve({ ip_mode: 'bad' })).toThrow(
+      'Invalid ANYDB_NET.ip_mode'
+    )
+
+    // Pure IPv6 mode emits [ip]:port and id@[ip]:port compatible with current DaemonCfg.
+    const v6_net = { ...base_net, ip_mode: ANYDB_IP_MODE_V6 },
+      v6_srv = anydbSrvNtBuild(srv_li[0], srv_li, v6_net, 2),
+      v6_node = anydbNodeNtBuild(cmp, srv_li, v6_net)
+    expect(v6_srv).toContain('plain_listen: [::]:5432')
+    expect(v6_srv).toContain('peer_listen: [2001:db8::11]:9000')
+    expect(v6_srv).toContain('s3_listen: [::]:9010')
+    expect(v6_srv).toContain('    - [2001:db8::12]:9000')
+    expect(v6_srv).toContain('    - [2001:db8::13]:9001')
+    expect(v6_srv).toContain('    - 1@[2001:db8::11]:9002')
+    expect(v6_srv).toContain('    - 2@[2001:db8::12]:9002')
+    expect(v6_srv).not.toContain('peer_listen_li:')
+    expect(v6_srv).not.toContain('advertise_endpoint_li:')
+    expect(v6_node).toContain('peer_listen: [2001:db8::20]:9310')
+    expect(v6_node).toContain('    - [2001:db8::11]:9001')
+    expect(v6_node).not.toContain('endpoint_li:')
+
+    // Dual mode with extra_ip_li keeps current DaemonCfg schema valid by default,
+    // while filtering plane-scoped extra NICs into kv_peer_li / obj_peer_li / peers.env.
+    const dual_net = {
+        ...base_net,
+        ip_mode: ANYDB_IP_MODE_DUAL,
+        extra_ip_li: {
+          'srv-0': [
+            {
+              ip: '203.0.113.11',
+              net_class: 'public',
+              planes: ['bulk'],
+              nic_group: 1,
+              weight: 200
+            },
+            {
+              ip: '2001:db8:1::11',
+              net_class: 'public',
+              planes: ['data', 'bulk'],
+              nic_group: 2,
+              weight: 150
+            }
+          ]
+        }
+      },
+      dual_peers = anydbPeersEnvBuild([...srv_li, cmp], dual_net),
+      dual_srv = anydbSrvNtBuild(srv_li[0], srv_li, dual_net, 2),
+      dual_node = anydbNodeNtBuild(cmp, srv_li, dual_net)
+
+    expect(dual_peers).toContain('203.0.113.11')
+    expect(dual_peers).toContain('2001:db8:1::11')
+    expect(dual_peers).not.toContain('10.88.')
+    expect(dual_srv).toContain('  peer_listen: 198.51.100.11:9000')
+    expect(dual_srv).toContain('    - 198.51.100.11:9000')
+    expect(dual_srv).toContain('    - [2001:db8::11]:9000')
+    expect(dual_srv).toContain('    - [2001:db8:1::11]:9000')
+    expect(dual_srv).not.toContain('203.0.113.11:9000')
+    expect(dual_srv).toContain('    - 203.0.113.11:9001')
+    expect(dual_srv).toContain('    - [2001:db8:1::11]:9001')
+    expect(dual_srv).toContain('    - 1@198.51.100.11:9002')
+    expect(dual_srv).not.toContain('peer_listen_li:')
+    expect(dual_srv).not.toContain('advertise_endpoint_li:')
+    expect(dual_node).toContain('    - 203.0.113.11:9001')
+    expect(dual_node).toContain('    - [2001:db8:1::11]:9001')
+    expect(dual_node).not.toContain('endpoint_li:')
+
+    // Post-P08 multi_channel mode emits normalized endpoint metadata and peer_listen_li.
+    const mc_net = { ...dual_net, multi_channel: true },
+      mc_srv = anydbSrvNtBuild(srv_li[0], srv_li, mc_net, 2),
+      mc_node = anydbNodeNtBuild(cmp, srv_li, mc_net),
+      ep_li = anydbEndpointLiBuild(srv_li[0], mc_net, 9000)
+
+    expect(ep_li).toEqual([
+      {
+        addr: '198.51.100.11:9000',
+        net_class: 'public',
+        planes: ['control', 'data', 'bulk'],
+        nic_group: 0,
+        weight: 100
+      },
+      {
+        addr: '203.0.113.11:9000',
+        net_class: 'public',
+        planes: ['bulk'],
+        nic_group: 1,
+        weight: 200
+      },
+      {
+        addr: '[2001:db8:1::11]:9000',
+        net_class: 'public',
+        planes: ['data', 'bulk'],
+        nic_group: 2,
+        weight: 150
+      },
+      {
+        addr: '[2001:db8::11]:9000',
+        net_class: 'public',
+        planes: ['control', 'data', 'bulk'],
+        nic_group: 0,
+        weight: 100
+      }
+    ])
+    expect(mc_srv).toContain('  peer_listen_li:')
+    expect(mc_srv).toContain('  advertise_endpoint_li:')
+    expect(mc_srv).toContain('      net_class: public')
+    expect(mc_srv).toContain('      nic_group: 1')
+    expect(mc_srv).toContain('      weight: 200')
+    expect(mc_srv).toContain('    - 1@[2001:db8::11]:9002')
+    expect(mc_node).toContain('peer_listen_li:')
+    expect(mc_node).toContain('endpoint_li:')
+    expect(ANYDB_MAX_NODE_ENDPOINTS).toBe(8)
+
+    // Reject EasyTier mesh IPs in cluster endpoints and extra_ip_li.
+    const et_host = mkHost('srv-et', '10.88.1.99', '')
+    expect(() => anydbPeersEnvBuild([et_host], base_net)).toThrow(
+      'EasyTier mesh IP is forbidden'
+    )
+    expect(() => anydbSrvNtBuild(et_host, [et_host], base_net)).toThrow(
+      'EasyTier mesh IP is forbidden'
+    )
+    expect(() =>
+      anydbEndpointLiBuild(
+        srv_li[0],
+        {
+          ...base_net,
+          extra_ip_li: { 'srv-0': ['10.88.2.5'] }
+        },
+        9000
+      )
+    ).toThrow('EasyTier mesh IP is forbidden')
+
+    // Verify --mesh SSH routing uses EasyTier only for SSH management with public fallback.
+    expect(sshHostIp(CONF_HOST_LI[0], false)).toBe(CONF_HOST_LI[0][HOST_IPV4])
+    expect(sshHostIp(CONF_HOST_LI[0], true)).toBe('10.88.1.1')
+    expect(sshHostIp(cmp, true)).toBe('198.51.100.20')
+    expect(sshHostIp(mkHost('v6-only', '', '2001:db8::50'), true)).toBe(
+      '2001:db8::50'
+    )
+
+    const help_res = Bun.spawnSync(
+      [process.execPath, 'nix/anydb.js', '--help'],
+      { cwd: OPS_ROOT }
+    )
+    expect(help_res.exitCode).toBe(0)
+    expect(help_res.stdout.toString()).toContain('--mesh')
   })
 })

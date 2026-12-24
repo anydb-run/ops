@@ -86,30 +86,44 @@ test('sizes socket ceilings and builds without changing TCP defaults', async () 
   }
 })
 
-test('replaces both peer lists and clears stale IPv6 grants', async () => {
+test('atomically replaces nftables peer sets and clears stale IPv6 grants', async () => {
   const script = await read('./nix/soft/anydb/peer.sh')
   await sandbox(async (dir) => {
-    const run = (peer) =>
+    const run = (peer, extra_env = '') =>
       shellRun(
-        `iptables-restore() { cat >v4; }
-         ip6tables-restore() { cat >v6; }
-         iptables() { return 0; }
-         ip6tables() { return 0; }
+        `nft() { cat >nft.conf; }
          PEERS_V4=192.0.2.1
          PEERS_V6=${peer}
-         PORTS=9000
+         PORTS="9000 9001"
+         ${extra_env}
          ${script}`,
         dir
       )
     run('2001:db8::1')
-    expect(await read(join(dir, 'v6'))).toContain('-s 2001:db8::1')
-    run('')
-    expect(await read(join(dir, 'v6'))).toBe(
-      '*filter\n:ANYDB_PEERS - [0:0]\nCOMMIT\n'
+    const with_v6 = await read(join(dir, 'nft.conf'))
+    expect(with_v6).toContain('table inet anydb_peers')
+    expect(with_v6).toContain('delete table inet anydb_peers')
+    expect(with_v6).toContain('flags interval')
+    expect(with_v6).toContain('auto-merge')
+    expect(with_v6).toContain('elements = { 192.0.2.1 }')
+    expect(with_v6).toContain('elements = { 2001:db8::1 }')
+    expect(with_v6).toContain('elements = { 9000, 9001 }')
+    expect(with_v6).toContain(
+      'ip saddr @peers_v4 tcp dport @ports meta mark set 0x616e6462 accept'
     )
-    const v4 = await read(join(dir, 'v4'))
-    expect(v4).toContain('-s 192.0.2.1 -p tcp --dport 9000')
-    expect(v4).toContain('-s 192.0.2.1 -p udp --dport 9000')
+    expect(with_v6).toContain(
+      'ip6 saddr @peers_v6 udp dport @ports meta mark set 0x616e6462 accept'
+    )
+
+    run('')
+    const cleared_v6 = await read(join(dir, 'nft.conf'))
+    expect(cleared_v6).toContain(
+      'set peers_v6 {\n    type ipv6_addr\n    flags interval\n    auto-merge\n  }'
+    )
+    expect(cleared_v6).not.toContain('2001:db8::1')
+
+    expect(() => run('not-an-ip')).toThrow()
+    expect(() => run('', 'PORTS=70000')).toThrow()
   })
 })
 
