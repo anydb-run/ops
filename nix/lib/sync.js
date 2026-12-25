@@ -16,7 +16,7 @@ import {
 import { VPS_RAW_LV_CNT, VPS_SOFT, vpsConfMapLoad } from './gen.js'
 import { sha256Hex } from './hash.js'
 import { DIR_CONF_DISK, DIR_DISK, SSH_KEY, SSH_PUB } from './path.js'
-import { keyEnsure, scpPut, sshBash, sshOptLi } from './ssh.js'
+import { keyEnsure, scpPut, sshBash, sshHostBracket, sshOptLi } from './ssh.js'
 
 const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
   remoteFileSync = async (
@@ -95,7 +95,7 @@ const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
       flag_li = ['-rlptD', '--checksum', '--itemize-changes']
     if (del) flag_li.push('--delete')
     const out = (
-      await $`rsync ${flag_li} -e ${rsh} ${src} ${'root@' + ip + ':' + remote_path}`
+      await $`rsync ${flag_li} -e ${rsh} ${src} ${'root@' + sshHostBracket(ip) + ':' + remote_path}`
     ).stdout.trim()
     return out ? out.split('\n').filter(Boolean) : []
   },

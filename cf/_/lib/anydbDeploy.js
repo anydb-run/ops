@@ -69,7 +69,21 @@ const BUNDLE_SCHEMA_VER = 1,
   },
   crc32Hex = (buf) => (Bun.hash.crc32(buf) >>> 0).toString(16).padStart(8, '0')
 
-export const anydbBundleLoad = async (worker_dir, bundled) => {
+export const anydbDeployTokenResolve = (env = process.env, cli_token = '') => {
+    const token = String(
+      cli_token || env?.ANYDB_DEPLOY_TOKEN || env?.ANYDB_ADMIN_TOKEN || ''
+    ).trim()
+    if (token) return token
+    if (String(env?.ANYDB_TOKEN || '').trim()) {
+      throw new Error(
+        'Missing AnyDB deploy token: ANYDB_TOKEN is not accepted by anydbd; set ANYDB_DEPLOY_TOKEN or ANYDB_ADMIN_TOKEN'
+      )
+    }
+    throw new Error(
+      'Missing AnyDB deploy token: set ANYDB_DEPLOY_TOKEN or ANYDB_ADMIN_TOKEN (or pass --anydb-token)'
+    )
+  },
+  anydbBundleLoad = async (worker_dir, bundled) => {
     const dist_dir = join(worker_dir, bundled[BUNDLE_DIR]),
       chunk_map = new Map()
     for (const rel of bundled[BUNDLE_FILE_LI]) {
@@ -110,14 +124,21 @@ export const anydbBundleLoad = async (worker_dir, bundled) => {
   },
   anydbWorkerDeploy = async ({
     endpoint,
-    token = '',
+    token,
     manifest,
     chunk_map,
     sql_li = [],
     fetchImpl = fetch
   }) => {
-    if (!endpoint) throw new Error('Missing AnyDB deploy endpoint')
-    const url = endpoint.replace(/\/+$/, '') + '/api/v1/worker/deploy',
+    const clean_endpoint = String(endpoint || '').trim()
+    if (!clean_endpoint) throw new Error('Missing AnyDB deploy endpoint')
+    const clean_token = String(token || '').trim()
+    if (!clean_token) {
+      throw new Error(
+        'Missing AnyDB deploy token (ANYDB_DEPLOY_TOKEN / ANYDB_ADMIN_TOKEN required; anonymous deploy is disabled)'
+      )
+    }
+    const url = clean_endpoint.replace(/\/+$/, '') + '/api/v1/worker/deploy',
       chunk_li = []
     for (const [path, bytes] of chunk_map.entries()) {
       chunk_li.push({
@@ -125,8 +146,10 @@ export const anydbBundleLoad = async (worker_dir, bundled) => {
         data_b64: Buffer.from(bytes).toString('base64')
       })
     }
-    const headers = { 'content-type': 'application/json' }
-    if (token) headers.authorization = 'Bearer ' + token
+    const headers = {
+      'content-type': 'application/json',
+      authorization: 'Bearer ' + clean_token
+    }
     const res = await fetchImpl(url, {
       method: 'POST',
       headers,

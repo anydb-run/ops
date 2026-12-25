@@ -135,8 +135,9 @@ describe('ops/cf D1-style in-process SQL binding compatibility', () => {
     expect(manifest.compat_flag_li).toEqual(['nodejs_compat'])
   })
 
-  test('anydbWorkerDeploy posts manifest and base64 chunks to endpoint', async () => {
+  test('anydbWorkerDeploy posts manifest and base64 chunks to endpoint with bearer auth', async () => {
     let seen_url = '',
+      seen_headers = null,
       seen_body = null
     const chunk_map = new Map([['index.js', new TextEncoder().encode('ok')]]),
       manifest = {
@@ -156,6 +157,7 @@ describe('ops/cf D1-style in-process SQL binding compatibility', () => {
         chunk_map,
         fetchImpl: async (url, init) => {
           seen_url = url
+          seen_headers = init.headers
           seen_body = JSON.parse(init.body)
           return new Response(JSON.stringify({ ok: true, etag: 'deadbeef' }), {
             status: 200,
@@ -165,8 +167,24 @@ describe('ops/cf D1-style in-process SQL binding compatibility', () => {
       })
 
     expect(seen_url).toBe('https://deploy.example.test/api/v1/worker/deploy')
+    expect(seen_headers.authorization).toBe('Bearer tok-test')
     expect(seen_body.chunk_li).toEqual([{ path: 'index.js', data_b64: 'b2s=' }])
     expect(out.etag).toBe('deadbeef')
+
+    let called = false
+    await expect(
+      anydbWorkerDeploy({
+        endpoint: 'https://deploy.example.test/',
+        token: '',
+        manifest,
+        chunk_map,
+        fetchImpl: async () => {
+          called = true
+          return new Response('{}')
+        }
+      })
+    ).rejects.toThrow('anonymous deploy is disabled')
+    expect(called).toBe(false)
   })
 
   test('wrangler-style worker bundle resolves @anydb.run/pg and emits chunks', async () => {

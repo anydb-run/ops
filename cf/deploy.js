@@ -6,6 +6,7 @@ import yargs from 'yargs'
 import { hideBin } from 'yargs/helpers'
 import {
   anydbBundleLoad,
+  anydbDeployTokenResolve,
   anydbManifestBuild,
   anydbWorkerDeploy
 } from '_/lib/anydbDeploy.js'
@@ -78,6 +79,11 @@ const cmdRun = (cmd_li, cwd, env) => {
           describe: 'AnyDB server base URL when --target anydb',
           type: 'string'
         })
+        .option('anydb-token', {
+          describe:
+            'AnyDB bearer token (ANYDB_DEPLOY_TOKEN / ANYDB_ADMIN_TOKEN) when --target anydb',
+          type: 'string'
+        })
         .option('tenant', {
           describe: 'AnyDB tenant id when --target anydb',
           type: 'number',
@@ -92,15 +98,27 @@ const cmdRun = (cmd_li, cwd, env) => {
   wrangler_path = join(worker_dir, 'wrangler.js'),
   cfg = existsSync(wrangler_path)
     ? (await import('./' + rel_path + '/wrangler.js')).default
-    : {}
+    : {},
+  anydb_endpoint =
+    argv.target === 'anydb'
+      ? String(argv.anydbUrl ?? process.env.ANYDB_URL ?? '').trim()
+      : '',
+  anydb_token =
+    argv.target === 'anydb'
+      ? anydbDeployTokenResolve(process.env, argv.anydbToken)
+      : ''
+
+if (argv.target === 'anydb' && !anydb_endpoint) {
+  throw new Error(
+    'Missing AnyDB deploy endpoint: pass --anydb-url or set ANYDB_URL'
+  )
+}
 
 await depsEnsure(import.meta.dirname)
 await depsEnsure(worker_dir)
 
 if (argv.target === 'anydb') {
-  const endpoint = argv.anydbUrl ?? process.env.ANYDB_URL ?? '',
-    token = process.env.ANYDB_TOKEN ?? '',
-    dist_dir_name = '.wrangler.dist',
+  const dist_dir_name = '.wrangler.dist',
     dist_dir_path = join(worker_dir, dist_dir_name)
   try {
     const bundled = await workerBundle(
@@ -116,7 +134,12 @@ if (argv.target === 'anydb') {
         chunk_map,
         argv.tenant
       ),
-      resp = await anydbWorkerDeploy({ endpoint, token, manifest, chunk_map })
+      resp = await anydbWorkerDeploy({
+        endpoint: anydb_endpoint,
+        token: anydb_token,
+        manifest,
+        chunk_map
+      })
     console.log(
       'Deployed to AnyDB: ' +
         manifest.name +

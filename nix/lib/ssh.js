@@ -26,6 +26,10 @@ export const keyEnsure = async () => {
     await chmod(SSH_KEY, 0o600)
     key_ready = true
   },
+  sshHostBracket = (ip) => {
+    const raw = String(ip || '').trim()
+    return raw.includes(':') && !raw.startsWith('[') ? '[' + raw + ']' : raw
+  },
   sshOptLi = (jump = '') => {
     const hop = jump || env.OPS_SSH_JUMP || ''
     return hop ? [...SSH_BASE_OPT_LI, '-J', hop] : [...SSH_BASE_OPT_LI]
@@ -42,7 +46,7 @@ export const keyEnsure = async () => {
   scpPut = async (local_path, ip, remote_path, port = 22, jump = '') => {
     await keyEnsure()
     const opt_li = sshOptLi(jump),
-      scp_ip = ip.includes(':') && !ip.startsWith('[') ? '[' + ip + ']' : ip
+      scp_ip = sshHostBracket(ip)
     await $`scp -P ${port} ${opt_li} ${local_path} ${'root@' + scp_ip + ':' + remote_path}`
   },
   sshBootId = async (ip, port = 22, jump = '') => {

@@ -1,7 +1,12 @@
 import $ from 'lib/zx.js'
 import { VPS_SOFT, vpsConfMapLoad } from '../../nix/lib/gen.js'
 import { hostGenObjLi } from '../../nix/lib/host.js'
-import { keyEnsure, sshBash, sshOptLi } from '../../nix/lib/ssh.js'
+import {
+  keyEnsure,
+  sshBash,
+  sshHostBracket,
+  sshOptLi
+} from '../../nix/lib/ssh.js'
 
 const DEFAULT_BIN_DIR = '/opt/bin',
   shellQuote = (val) => "'" + String(val).replaceAll("'", "'\\''") + "'",
@@ -108,7 +113,13 @@ export const DEFAULT_ACTION = 'reload',
       if (step.mode === 'upload') {
         await keyEnsure()
         const rsh = 'ssh -p ' + step.port + ' ' + sshOptLi().join(' '),
-          dest = 'root@' + step.ip + ':' + DEFAULT_BIN_DIR + '/' + step.bin
+          dest =
+            'root@' +
+            sshHostBracket(step.ip) +
+            ':' +
+            DEFAULT_BIN_DIR +
+            '/' +
+            step.bin
         await $`rsync -avz --delay-updates --chmod=0755 --chown=${step.user + ':' + step.user} -e ${rsh} ${step.local_bin} ${dest}`
       } else {
         if (!step.build_cmd) {
