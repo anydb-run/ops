@@ -27,7 +27,6 @@ export default (host, cdn, log = console.log, parallel = 48) => {
     bytes = 0,
     checked = 0,
     planned = 0,
-    restored = 0,
     total = 0,
     sample_time = 0,
     sample_done = 0,
@@ -159,11 +158,6 @@ export default (host, cdn, log = console.log, parallel = 48) => {
           duration(elapsed)
       )
     },
-    recovered = (asset, key) => {
-      --planned
-      ++restored
-      detail('续传跳过 ' + (asset ? cdn : host) + '/' + clean(key))
-    },
     retry = (key, attempt, delay) => {
       ++retry_count
       detail(
@@ -185,8 +179,7 @@ export default (host, cdn, log = console.log, parallel = 48) => {
             total +
             ' 个对象，复用 ' +
             (checked - planned) +
-            ' 个' +
-            (restored ? '，其中补记回执 ' + restored + ' 个' : '')
+            ' 个'
         )
       const status =
           changes === null
@@ -207,5 +200,5 @@ export default (host, cdn, log = console.log, parallel = 48) => {
           duration(performance.now() - start)
       )
     }
-  return [uploaded, finish, [phase, advance, retry, recovered], close]
+  return [uploaded, finish, [phase, advance, retry], close]
 }

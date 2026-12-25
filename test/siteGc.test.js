@@ -1,123 +1,101 @@
 import { expect, test } from 'bun:test'
-import { PGlite } from '@electric-sql/pglite'
-import read from '@1-/read'
-import { digest } from '../npm/s3/index.js'
-import { requestNew } from '../npm/site/origin.js'
+import { BinSet } from '@3-/binset'
+import { listObjects, requestNew } from '../npm/site/origin.js'
+import { keyHash, snapEncode, snapKeysInto } from '../npm/site/snap.js'
 import run from '../soft/gc/run.js'
-import sqlWrap from './sqlWrap.js'
 
-test('GC claims only retired keys, fences a concurrent publisher and rejects stale receipts', async () => {
-  const pg = new PGlite(),
-    db = sqlWrap(pg),
-    q = (sql, args) => db.unsafe(sql, args).values(),
-    hash = digest('text/plain', 'ok'),
-    step = (before, ids = []) =>
-      q("select * from dist_gc_step('assets',$1,$2,32)", [
-        before,
-        JSON.stringify(ids)
-      ])
-  try {
-    await pg.exec(await read('npm/site/pg.sql'))
-    await pg.exec(`
-      insert into site(host) values ('example.test');
-      insert into bucket(endpoint) values ('assets'),('pages');
-      insert into release(site_id,manifest,active,asset_bucket_id,page_bucket_id,parts,file_count)
-        values (1,decode(repeat('00',32),'hex'),true,1,2,repeat('x',8192)::bytea,1),
-               (1,decode(repeat('11',32),'hex'),false,1,2,null,0);
-      insert into object(bucket_id,key,digest,unused_since_ts)
-        select 1,k,decode('${hash}','base64'),10 from unnest(array['live','draft','retired','purging']) k;
-      insert into release_file(release_id,object_id,digest,mime,asset)
-        select case when key='live' then 1 else 2 end,id,digest,'text/plain',true from object where key in ('live','draft');
-      insert into purge_task(site_id,object_id,path,digest,mime,providers)
-        select 1,id,'/purging',digest,'text/plain','{1}' from object where key='purging';
-      alter sequence gc_task_id_seq restart with 9007199254740993;
-    `)
-    expect(await step(9)).toEqual([])
-    const claimed = await step(10)
-    expect(claimed).toEqual([['9007199254740993', 'retired', hash]])
-    expect(await step(10)).toEqual([])
-    const stage = () =>
-      q("select * from dist_stream(2,1,true,$1,'[]','[]',0)", [
-        JSON.stringify([['retired', hash, 'text/plain']])
-      ])
-    await expect(stage()).rejects.toThrow('pending deletion')
-    await q('update gc_task set lease_ts=0,next_ts=0')
-    const [[current]] = await step(10)
-    await expect(step(10, [claimed[0][0]])).rejects.toThrow('Stale GC')
-    expect(await step(10, [current])).toEqual([])
-    expect(await q('select count(*)::int from object')).toEqual([[3]])
-    expect(await q('select count(*)::int from gc_task')).toEqual([[0]])
-    expect(await stage()).toHaveLength(1)
-  } finally {
-    await pg.close()
-  }
-}, 20000)
-
-test('GC verifies the bytes before deletion and confirms absence before retiring SQL rows', async () => {
-  const pg = new PGlite(),
-    db = sqlWrap(pg),
-    hash = digest('text/plain; charset=utf-8', 'same'),
-    key = Buffer.from(hash, 'base64').toString('base64url').slice(0, 12),
-    files = new Map([
-      [key, 'same'],
-      [key + '.md', 'same'],
-      ['wrong', 'same'],
-      ['ok', 'same'],
-      ['changed', 'different'],
-      ['locked', 'same'],
-      ['pending', 'same']
-    ]),
+test('GC merges multi-site snapshots, paginates ListObjectsV2, protects .dist/ and respects 30-day cutoff', async () => {
+  const now = Date.now(),
+    old_iso = new Date(now - 31 * 86400 * 1000).toISOString(),
+    fresh_iso = new Date(now - 5 * 86400 * 1000).toISOString(),
+    xmlEscape = (text) =>
+      text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;'),
+    objects = [
+      ['.dist/webc.site', old_iso],
+      ['.dist/anydb.run', old_iso],
+      ['site1-live', old_iso],
+      ['site2-live', old_iso],
+      ['fresh-orphan', fresh_iso],
+      ['old-orphan', old_iso],
+      ['a&b/old', old_iso],
+      ['locked-old', old_iso]
+    ],
     deletes = [],
     server = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
       fetch(req) {
-        const key = new URL(req.url).pathname.slice(1)
-        if (!files.has(key)) return new Response(null, { status: 404 })
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.searchParams.get('list-type') === '2') {
+          const token = url.searchParams.get('continuation-token'),
+            page = token ? objects.slice(4) : objects.slice(0, 4),
+            body = page
+              .map(
+                ([key, ts]) =>
+                  `<Contents><Key>${xmlEscape(key)}</Key><LastModified>${ts}</LastModified></Contents>`
+              )
+              .join('')
+          return new Response(
+            `<ListBucketResult><IsTruncated>${!token}</IsTruncated>` +
+              (token
+                ? ''
+                : '<NextContinuationToken>p&amp;2</NextContinuationToken>') +
+              body +
+              '</ListBucketResult>',
+            { headers: { 'content-type': 'application/xml' } }
+          )
+        }
         if (req.method === 'DELETE') {
+          const key = decodeURIComponent(url.pathname.slice(1))
           deletes.push(key)
-          if (key === 'locked') return new Response(null, { status: 403 })
-          if (key !== 'pending') files.delete(key)
+          if (key === 'locked-old') return new Response(null, { status: 403 })
           return new Response(null, { status: 204 })
         }
-        return new Response(req.method === 'HEAD' ? null : files.get(key), {
-          headers: {
-            'Content-Type': 'text/plain;charset=utf-8',
-            'x-bz-info-dist-hash': key.endsWith('.md')
-              ? ''
-              : encodeURIComponent(hash)
-          }
-        })
+        return new Response(null, { status: 404 })
       }
     }),
-    endpoint = server.url.origin
+    endpoint = server.url.origin,
+    live_keys = new BinSet()
   try {
-    await pg.exec(await read('npm/site/pg.sql'))
-    await pg.query('insert into bucket(endpoint) values ($1)', [endpoint])
-    await pg.query(
-      "insert into object(bucket_id,key,digest,unused_since_ts) select 1,k,decode($1,'base64'),2 from unnest(array['ok','absent','locked','changed','pending']) k",
-      [hash]
+    snapKeysInto(
+      snapEncode([Buffer.alloc(32, 1)], [keyHash(endpoint, 'site1-live')]),
+      live_keys
     )
-    await pg.query(
-      "insert into object(bucket_id,key,unused_since_ts) values (1,$1,2),(1,$2,2),(1,'wrong',2)",
-      [key, key + '.md']
+    snapKeysInto(
+      snapEncode([Buffer.alloc(32, 2)], [keyHash(endpoint, 'site2-live')]),
+      live_keys
     )
-    expect(
-      await run(
-        db,
-        endpoint,
-        requestNew(endpoint, 'us-east-1', ['demo', 'test']),
-        2
-      )
-    ).toEqual([3, 5])
-    expect(deletes.sort()).toEqual([key, 'locked', 'ok', 'pending'].sort())
-    expect(
-      await db.unsafe('select key from object order by key').values()
-    ).toEqual(
-      [[key + '.md'], ['changed'], ['locked'], ['pending'], ['wrong']].sort()
+    const result = await run(
+      endpoint,
+      () => listObjects(endpoint, 'us-east-1', ['demo', 'test']),
+      requestNew(endpoint, 'us-east-1', ['demo', 'test']),
+      live_keys,
+      now - 30 * 86400 * 1000
     )
+    expect(result).toEqual([2, 1])
+    expect(deletes.sort()).toEqual(['a&b/old', 'locked-old', 'old-orphan'])
+
+    // Even with force (cutoff_ms = 0), .dist/ snapshots are never deleted.
+    deletes.length = 0
+    const forced = await run(
+      endpoint,
+      () => listObjects(endpoint, 'us-east-1', ['demo', 'test']),
+      requestNew(endpoint, 'us-east-1', ['demo', 'test']),
+      live_keys,
+      0
+    )
+    expect(forced).toEqual([3, 1])
+    expect(deletes.sort()).toEqual([
+      'a&b/old',
+      'fresh-orphan',
+      'locked-old',
+      'old-orphan'
+    ])
   } finally {
+    live_keys.free()
     server.stop(true)
-    await pg.close()
   }
-}, 20000)
+})

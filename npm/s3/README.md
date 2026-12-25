@@ -22,7 +22,7 @@ await upload(put, asset_map, file_li, 16)
 
 - 内存产物用 `memoryInventory(file_map)` 和 `upload(put, file_map, file_li, parallel)`。每个对象键对应 `[字节, MIME 类型]`。
 - 磁盘目录用 `await diskInventory(root, type)` 和 `await diskUpload(put, root, file_li, parallel)`。由 `type(key)` 返回 MIME 类型。
-- 清单按路径的 UTF-8 字节排序，每项为 `[路径, 摘要, MIME 类型]`。摘要覆盖类型和文件内容。上传前重新核对摘要。
+- 清单按路径的 UTF-8 字节排序，每项为 `[路径, 摘要, MIME 类型]`。摘要覆盖类型和文件内容。
 - `put(key, bytes, type, digest)` 写入一个对象，失败时抛出异常。凭据从构建目录外读取。并发数默认 16，范围为 1 到 128。
-- 两个上传函数都可在并发数后依次传入 `uploaded(key, bytes, elapsed)`、`retrying(key, attempt, delay)`、`reuse(key, digest, type, retrying)` 和 `signal`。成功回调中的大小以字节计，耗时和等待时间以毫秒计。若 `reuse` 返回 `true`，直接跳过写入。
+- 两个上传函数都可在并发数后依次传入 `uploaded(key, bytes, elapsed)`、`retrying(key, attempt, delay)` 和 `signal`。成功回调中的大小以字节计，耗时和等待时间以毫秒计。
 - 临时错误最多重试 5 次。取消或失败时停止分派并中断重试等待，等正在执行的写入结束后抛出错误。已写入的对象保留。

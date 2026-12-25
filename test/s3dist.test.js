@@ -1,11 +1,9 @@
 import purge from '../soft/purge/run.js'
 import { snapshot, submitted } from '../soft/purge/queue.js'
-import { batches, manifest } from '../npm/site/batch.js'
 import { expect, test, afterAll, beforeAll } from 'bun:test'
 import { PGlite } from '@electric-sql/pglite'
-import { memoryInventory } from '../npm/s3/index.js'
 import { createHash } from 'node:crypto'
-import send, { releaseHash } from '../npm/site/send.js'
+import send, { manifest, releaseHash } from '../npm/site/send.js'
 import { provider } from 'lib/cdn/purge.js'
 import { EDGE_CF_SAAS, EDGE_ESA, EDGE_ONE } from 'conf/site/_.js'
 
@@ -15,28 +13,39 @@ const db = new PGlite(),
   hex = (value) => createHash('sha3-256').update(value).digest('hex'),
   wire = (value) => createHash('sha3-256').update(value).digest('base64'),
   begin = (host, hash) =>
+    q('select site_id,initial,pending_paths from dist_open($1,$2)', [
+      host,
+      hex(hash)
+    ]),
+  commit = (
+    s,
+    hash,
+    pages = [],
+    removed = [],
+    providers = '{}',
+    entries = '[]'
+  ) =>
     q(
-      "select draft,live,assets,pages from dist_open($1,$2,'assets',$1,'B.js')",
-      [host, hex(hash)]
+      'select dist_done($1,$2,$3::text::jsonb,$4::text::jsonb,$5::text::smallint[],$6::text::jsonb)',
+      [
+        s,
+        hex(hash),
+        JSON.stringify(pages.map(([key, val, mime]) => [key, wire(val), mime])),
+        JSON.stringify(removed),
+        providers,
+        entries
+      ]
     ),
-  stage = (r, b, asset, rows) =>
-    q("select * from dist_stream($1,$2,$3,$4,'[]','[]',1)", [
-      r,
-      b,
-      asset,
-      JSON.stringify(rows.map(([key, hash, mime]) => [key, wire(hash), mime]))
-    ]),
-  save = (r, rows) =>
-    q('select dist_uploaded($1,$2,1)', [
-      r,
-      JSON.stringify(rows.map((x) => x[1]))
-    ]),
-  commit = (r, n, size = n) =>
-    q("select dist_finish($1,$2,$3,'[]','[]',repeat('x',8192)::bytea,'[]',1)", [
-      r,
-      n,
-      size
-    ])
+  memStore = () => {
+    const store = new Map(),
+      connect = async (bucket) => [
+        async (key, bytes) => {
+          store.set(bucket + '/' + key, new Uint8Array(bytes))
+        },
+        async (key) => store.get(bucket + '/' + key) ?? null
+      ]
+    return [store, connect]
+  }
 beforeAll(async () => {
   const sql = await Bun.file('npm/site/pg.sql').text()
   await db.exec(sql)
@@ -44,49 +53,26 @@ beforeAll(async () => {
 }, 20000)
 afterAll(() => db.close())
 
-test('bulk upload, delta publish, shared object and retirement', async () => {
-  const [[r, , a, b]] = await begin('one', 'first'),
-    assets = Array.from({ length: 1024 }, (_, i) => [
-      'key' + i,
-      'd' + i,
-      'application/json'
-    ]),
-    first = await stage(r, a, true, assets),
-    page = await stage(r, b, false, [['index.html', 'v1', 'text/html']])
-  expect(first.length).toBe(1024)
-  await save(r, first)
-  await expect(commit(r, 1025)).rejects.toThrow()
-  await save(r, page)
-  await commit(r, 1025)
+test('dist_open fast exit and dist_done purge management', async () => {
+  const [[s, initial]] = await begin('one', 'first')
+  expect(initial).toBe(true)
+  await commit(s, 'first', [['index.html', 'v1', 'text/html']], [], '{2}')
+  expect(await q('select count(*)::int from purge_task')).toEqual([[0]])
   expect(await begin('one', 'first')).toEqual([])
-  const [[other]] = await begin('two', 'shared')
-  expect(await stage(other, a, true, [assets[0]])).toEqual([])
-  await commit(other, 1)
-  const [[change]] = await begin('one', 'second')
-  await expect(
-    stage(change, a, true, [['key0', 'bad', 'text/html']])
-  ).rejects.toThrow()
-  const next = await stage(change, b, false, [
-    ['index.html', 'v2', 'text/html']
-  ])
-  await save(change, next)
-  const retired = first.filter(([key]) => key === 'key0' || key === 'key1')
-  await q("select * from dist_stream($1,$2,true,'[]',$3,'[]',1)", [
-    change,
-    a,
-    JSON.stringify(retired.map(([, id]) => id))
-  ])
-  await commit(change, 3, 1023)
+  const [[, initial2]] = await begin('one', 'second')
+  expect(initial2).toBe(false)
+  await commit(s, 'second', [['index.html', 'v2', 'text/html']], [], '{2}')
   expect(
-    await q(
-      "select key,unused_since_ts is not null from object where key in ('key0','key1') order by key"
-    )
-  ).toEqual([
-    ['key0', false],
-    ['key1', true]
-  ])
-  expect(await q('select count(*)::int from release_file')).toEqual([[1024]])
-}, 20000)
+    await q('select path from purge_task where site_id=$1 order by path', [s])
+  ).toEqual([['/'], ['/index.html']])
+  const [[nullId, , pending]] = await begin('one', 'second')
+  expect(nullId).toBeNull()
+  expect(pending.sort()).toEqual(['/', '/index.html'])
+  await commit(s, 'third', [], ['/index.html', '/'])
+  expect(
+    await q('select count(*)::int from purge_task where site_id=$1', [s])
+  ).toEqual([[0]])
+})
 
 test('provider imports and endpoint scope', async () => {
   expect(releaseHash(['a', 'b'], 'x')).not.toBe(releaseHash(['a', 'c'], 'x'))
@@ -110,87 +96,81 @@ test('a memory release is independent of map order and includes response MIME', 
   expect(() => manifest([assets, pages])).toThrow('Incomplete')
 })
 
-test('sparse changes only read touched digest ranges and preserve the live count', async () => {
-  const host = 'sparse.test',
+test('interrupted publish does not overwrite snapshot; retries and concurrent publishes succeed', async () => {
+  const host = 'nodraft.test',
+    adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
+    file = (s) => [Buffer.from(s), 'text/plain'],
+    assets = new Map([['a1', file('v1')]]),
+    pages = new Map([['index.html', file('home')]]),
+    [store, baseConnect] = memStore(),
+    writes = []
+  let fail = true
+  const connect = async (bucket) => {
+      const [put, get] = await baseConnect(bucket)
+      return [
+        async (key, bytes, type, digest) => {
+          writes.push(bucket + '/' + key)
+          if (fail && key === 'index.html') {
+            fail = false
+            throw Object.assign(Error('interrupted'), { code: 'AccessDenied' })
+          }
+          await put(key, bytes, type, digest)
+        },
+        get
+      ]
+    },
+    publish = (a = assets, p = pages) =>
+      send(
+        adapter,
+        host,
+        [a, p, []],
+        ['nodraft-assets', 'nodraft-pages'],
+        4,
+        [],
+        connect
+      )
+  await expect(publish()).rejects.toThrow('AccessDenied')
+  expect(store.has('nodraft-assets/.dist/' + host)).toBe(false)
+  writes.length = 0
+  expect(await publish()).toBe(2)
+  expect(store.has('nodraft-assets/.dist/' + host)).toBe(true)
+  pages.set('index.html', file('home-v2'))
+  expect(await publish()).toBe(1)
+  pages.set('index.html', file('home-v3'))
+  const p2 = new Map([['index.html', file('home-v4')]])
+  expect(
+    await Promise.all([publish(assets, pages), publish(assets, p2)])
+  ).toEqual([1, 1])
+})
+
+test('bucket switch uploads to new bucket and updates snapshot', async () => {
+  const host = 'switch.test',
+    adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
     file = (s) => [Buffer.from(s), 'text/plain'],
     assets = new Map([['shared', file('shared')]]),
-    pages = new Map(
-      Array.from({ length: 700 }, (_, i) => ['p' + i, file('p' + i)])
-    ),
-    reads = [],
-    writes = [],
-    adapter = {
-      unsafe: (sql, args) => ({
-        values: async () => {
-          const rows = await q(sql, args)
-          if (sql.includes('f.object_id::text')) reads.push(rows.length)
-          return rows
-        }
-      })
-    },
-    publish = (endpoints = ['sparse-assets', host]) =>
-      send(adapter, host, [assets, pages, []], endpoints, 4, [], async () => [
-        async (key) => writes.push(key)
-      ])
-  pages.set('index.html', file('home'))
-  await publish()
-  writes.length = 0
-  pages.set('p0', file('updated'))
-  pages.delete('p1')
-  pages.set('new', file('new'))
-  expect(await publish()).toBe(3)
-  expect(reads).toHaveLength(1)
-  expect(reads[0]).toBeGreaterThanOrEqual(2)
-  expect(reads[0]).toBeLessThan(60)
-  expect(writes.sort()).toEqual(['new', 'p0'])
-  await expect(publish(['another', host])).rejects.toThrow('changing buckets')
-  expect(await publish()).toBe(0)
-  expect(
-    await q(
-      `select r.file_count,octet_length(r.parts),count(*)::int from release r
-      join site s on s.id=r.site_id join release_file f on f.release_id=r.id
-      where s.host=$1 and r.active group by 1,2`,
-      [host]
-    )
-  ).toEqual([[702, 8192, 702]])
+    pages = new Map([['index.html', file('home')]]),
+    [store, connect] = memStore(),
+    publish = (cdn) =>
+      send(
+        adapter,
+        host,
+        [assets, pages, []],
+        [cdn, 'switch-pages'],
+        2,
+        [],
+        connect
+      )
+  await publish('switch-old')
+  expect(store.has('switch-old/.dist/' + host)).toBe(true)
+  expect(await publish('switch-new')).toBe(2)
+  expect(store.has('switch-new/.dist/' + host)).toBe(true)
+  expect(await publish('switch-new')).toBe(0)
 })
 
-test('streaming batches cap rows and UTF-8 bytes and never split a tuple', () => {
-  const body = [Buffer.from('ok'), 'text/plain'],
-    [entries] = manifest([
-      new Map(
-        Array.from({ length: 1500 }, (_, i) => ['中'.repeat(100) + i, body])
-      ),
-      new Map([['index.html', body]])
-    ]),
-    chunks = [...batches(entries, [])]
-  expect(chunks.length).toBeGreaterThan(2)
-  expect(chunks.flatMap(([rows]) => rows)).toHaveLength(1500)
-  for (const [rows, json] of chunks) {
-    expect(Buffer.byteLength(json)).toBeLessThanOrEqual(256 * 1024)
-    expect(rows.length).toBeLessThanOrEqual(1024)
-    expect(JSON.parse(json)).toEqual(rows)
-  }
-})
-
-test('a bootstrap batch can be replayed from the same manifest', () => {
-  const body = [Buffer.from('page'), 'text/html'],
-    page_map = new Map(Array.from({ length: 1030 }, (_, i) => ['0-' + i, body]))
-  page_map.set('B.js', [Buffer.from('start()'), 'text/javascript'])
-  page_map.set('index.html', body)
-  const [, delta] = manifest([new Map([['asset', body]]), page_map]),
-    replay = () => [...batches(delta, [], 'B.js')],
-    initial = replay(),
-    key_li = initial.flatMap(([row_li]) => row_li.map(([key]) => key))
-  expect(key_li[0]).toBe('B.js')
-  expect(key_li).toHaveLength(page_map.size)
-  expect(new Set(key_li)).toEqual(new Set(page_map.keys()))
-  expect(replay()).toEqual(initial)
-})
-
-test('streaming release sends only the delta, resumes, queues only mutable URLs and drains bounded pages', async () => {
+test('incremental release sends only delta, queues only mutable URLs and drains bounded pages', async () => {
   const calls = [],
     writes = [],
+    [store, baseConnect] = memStore(),
     adapter = {
       unsafe: (sql, args) => ({
         values: () => {
@@ -203,29 +183,47 @@ test('streaming release sends only the delta, resumes, queues only mutable URLs 
     endpoints = ['memory-assets', 'memory-pages'],
     html = (s) => [Buffer.from(s), 'text/html; charset=utf-8'],
     assets = new Map(
-      Array.from({ length: 1100 }, (_, i) => ['hash' + i, html('a' + i)])
+      Array.from({ length: 60 }, (_, i) => ['hash' + i, html('a' + i)])
     ),
     pages = new Map([
       ['index.html', html('1')],
       ['zh', html('2')],
       ['zh/页面', html('3')]
     ]),
-    client = async () => [async (key) => writes.push(key)],
+    connect = async (bucket) => {
+      const [put, get] = await baseConnect(bucket)
+      return [
+        async (key, bytes, type, digest) => {
+          if (!key.startsWith('.dist/')) writes.push(key)
+          await put(key, bytes, type, digest)
+        },
+        get
+      ]
+    },
     run = () =>
-      send(adapter, host, [assets, pages, []], endpoints, 4, [EDGE_ONE], client)
-  expect(await run()).toBe(1103)
+      send(
+        adapter,
+        host,
+        [assets, pages, []],
+        endpoints,
+        4,
+        [EDGE_ONE],
+        connect
+      )
+  expect(await run()).toBe(63)
   expect(writes.at(-1)).toBe('index.html')
-  calls.length = 0
-  expect(await run()).toBe(0)
-  expect(calls).toHaveLength(1)
+  expect(store.has('memory-assets/.dist/' + host)).toBe(true)
   calls.length = 0
   writes.length = 0
+  expect(await run()).toBe(0)
+  expect(calls).toHaveLength(1)
+  expect(writes).toEqual([])
+  calls.length = 0
   expect(await q('select count(*)::int from purge_task')).toEqual([[0]])
   pages.set('index.html', html('home'))
   pages.set('zh/页面', html('new'))
   pages.delete('zh')
   expect(await run()).toBe(3)
-  expect(calls).toHaveLength(4)
   expect(writes).toEqual(['zh/页面', 'index.html'])
   expect(await run()).toBeNull()
   const sent = [],
@@ -261,15 +259,10 @@ test('streaming release sends only the delta, resumes, queues only mutable URLs 
   expect(await q('select count(*)::int from purge_task')).toEqual([[0]])
   assets.clear()
   assets.set('new', html('again'))
-  expect(await run()).toBe(1101)
-  expect(
-    await q(
-      "select count(*)::int from release_file f join release r on r.id=f.release_id join site s on s.id=r.site_id where s.host='memory.test'"
-    )
-  ).toEqual([[3]])
-}, 30000)
+  expect(await run()).toBe(61)
+})
 
-test('new names bypass purge even when the release replaces an existing object', async () => {
+test('new names bypass purge while MIME changes on existing pages trigger purge', async () => {
   const host = 'new-path.test',
     adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
     html = [Buffer.from('body'), 'text/html'],
@@ -278,6 +271,7 @@ test('new names bypass purge even when the release replaces an existing object',
       ['help', html]
     ]),
     assets = new Map([['hash', [Buffer.from('a'), 'text/plain']]]),
+    [, connect] = memStore(),
     run = () =>
       send(
         adapter,
@@ -286,7 +280,7 @@ test('new names bypass purge even when the release replaces an existing object',
         ['a-test', 'p-test'],
         4,
         [EDGE_CF_SAAS, EDGE_ESA, EDGE_ONE],
-        async () => [async () => {}]
+        connect
       ),
     pending = () =>
       q(
@@ -302,74 +296,24 @@ test('new names bypass purge even when the release replaces an existing object',
   pages.set('help', [html[0], 'text/plain'])
   await run()
   expect(await pending()).toEqual([['/help']])
-}, 30000)
-
-test('retry skips acknowledged uploads and reactivates a shared object without writing it again', async () => {
-  const host = 'retry.test',
-    written = [],
-    adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
-    entry = [Buffer.from('bytes'), 'text/html'],
-    bg = new Map([['shared', entry]]),
-    pages = new Map([['index.html', entry]]),
-    run = (name) =>
-      send(
-        adapter,
-        name,
-        [bg, pages, []],
-        ['shared-assets', name],
-        1,
-        [EDGE_ONE],
-        async () => [
-          async (key) => {
-            if (key === 'index.html' && written.length === 1) {
-              written.push('interrupted')
-              throw Object.assign(Error('test'), { code: 'AccessDenied' })
-            }
-            written.push(key)
-          },
-          async () => false
-        ]
-      )
-  await expect(run(host)).rejects.toThrow('AccessDenied')
-  expect(await run(host)).toBe(2)
-  expect(written).toEqual(['shared', 'interrupted', 'index.html'])
-  bg.clear()
-  bg.set('replacement', entry)
-  await run(host)
-  const unused = () =>
-    q(`select unused_since_ts is null from object o join bucket b on b.id=o.bucket_id
-       where b.endpoint='shared-assets' and o.key='shared'`)
-  expect(await unused()).toEqual([[false]])
-  bg.clear()
-  bg.set('shared', entry)
-  await run('other.test')
-  expect(await unused()).toEqual([[true]])
-  expect(written.filter((k) => k === 'shared')).toHaveLength(1)
 })
 
 const queue = async (host, count = 1) => {
-  const [[r, , , b]] = await begin(host, 'initial'),
+  const [[s]] = await begin(host, 'initial'),
     rows = Array.from({ length: count }, (_, i) => [
       'p' + i,
       'digest',
       'text/html'
     ])
-  await save(r, await stage(r, b, false, rows))
-  await commit(r, count)
+  await commit(s, 'initial', rows)
   const publish = async (hash) => {
-    const [[next]] = await begin(host, hash)
-    await save(
-      next,
-      await stage(
-        next,
-        b,
-        false,
-        rows.map(([key]) => [key, hash, 'text/html'])
-      )
-    )
-    await q(
-      "select dist_finish($1,$2,$2,'[]',$3,repeat('x',8192)::bytea,'[]',1)",
-      [next, count, JSON.stringify([EDGE_ONE, EDGE_CF_SAAS])]
+    await begin(host, hash)
+    await commit(
+      s,
+      hash,
+      rows.map(([key]) => [key, hash, 'text/html']),
+      [],
+      '{' + [EDGE_CF_SAAS, EDGE_ONE].join(',') + '}'
     )
   }
   await publish('second')
@@ -612,6 +556,7 @@ test('release wakes once and each CDN waits only for its own language destinatio
       ['unrelated', html('old')]
     ]),
     lang_li = ['zh'],
+    [, connect] = memStore(),
     publish = () =>
       send(
         adapter,
@@ -620,7 +565,7 @@ test('release wakes once and each CDN waits only for its own language destinatio
         ['a-lang', 'p-lang'],
         4,
         [EDGE_ONE, EDGE_CF_SAAS],
-        async () => [async () => {}]
+        connect
       ),
     step = (rows = []) =>
       q('select * from purge_step($1,$2,96,true)', [
@@ -649,7 +594,6 @@ test('release wakes once and each CDN waits only for its own language destinatio
     const scope = (kind) => snapshot(adapter, [host], kind),
       cf = await step(origin)
     expect(urls(cf)).toEqual(['/en', '/zh'])
-    // A zone purge cannot cover a pending origin, blocked root or downstream CDN.
     expect((await scope(EDGE_CF_SAAS))[0]).toEqual(
       new Set(cf.map(([id]) => id))
     )
@@ -683,34 +627,8 @@ test('release wakes once and each CDN waits only for its own language destinatio
   }
 }, 30000)
 
-test('reject an oversized language list before opening a persistent draft', async () => {
-  const host = 'oversized.test',
-    page_map = new Map(),
-    lang_li = Array.from({ length: 513 }, (_, i) => 'lang-' + i),
-    asset_map = new Map([['hash', [Buffer.from('data'), 'text/plain']]]),
-    db_call_li = [],
-    adapter = {
-      unsafe(text) {
-        db_call_li.push(text)
-        throw Error('draft opened')
-      }
-    }
-  page_map.set('index.html', [Buffer.from('home'), 'text/html'])
-  await expect(
-    send(
-      adapter,
-      host,
-      [asset_map, page_map, lang_li],
-      ['assets', 'pages'],
-      4,
-      [EDGE_CF_SAAS]
-    )
-  ).rejects.toThrow('Too many language destinations')
-  expect(db_call_li).toEqual([])
-})
-
-test('a returning page invalidates the retired URL while a new path skips purge', async () => {
-  const host = 'restore.test',
+test('removing a pending page cancels its purge task and notifies', async () => {
+  const host = 'remove.test',
     html = (value) => [Buffer.from(value), 'text/html'],
     page_map = new Map([
       ['index.html', html('home')],
@@ -718,75 +636,64 @@ test('a returning page invalidates the retired URL while a new path skips purge'
     ]),
     asset_map = new Map([['hash', html('static')]]),
     adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
+    [, connect] = memStore(),
     publish = () =>
       send(
         adapter,
         host,
         [asset_map, page_map, []],
-        ['restore-asset', 'restore-pages'],
+        ['remove-asset', 'remove-pages'],
         4,
         [EDGE_CF_SAAS],
-        async () => [async () => {}]
-      )
-  await publish()
-  page_map.delete('docs')
-  await publish()
-  page_map.set('docs', html('v2'))
-  page_map.set('brand-new', html('new'))
-  await publish()
-  expect(
-    await q(
-      'select t.path, o.unused_since_ts is null, t.digest=o.digest from purge_task t join site s on t.site_id=s.id join object o on t.object_id=o.id where s.host=$1',
-      [host]
-    )
-  ).toEqual([['/docs', true, true]])
-  const notice_li = [],
+        connect
+      ),
+    notice_li = [],
     unlisten = await db.listen('s3dist_purge', (value) => notice_li.push(value))
   try {
-    page_map.delete('docs')
     await publish()
-    expect(notice_li).toHaveLength(1)
-    await publish()
-    expect(notice_li).toHaveLength(1)
     page_map.set('docs', html('v2'))
+    await publish()
+    expect(notice_li).toHaveLength(1)
+    expect(
+      await q(
+        'select path from purge_task t join site s on s.id=t.site_id where s.host=$1',
+        [host]
+      )
+    ).toEqual([['/docs']])
+    page_map.delete('docs')
     await publish()
     expect(notice_li).toHaveLength(2)
     expect(
       await q(
-        'select t.path from purge_task t join site s on s.id=t.site_id where s.host=$1',
+        'select path from purge_task t join site s on s.id=t.site_id where s.host=$1',
         [host]
       )
-    ).toEqual([['/docs']])
+    ).toEqual([])
   } finally {
     await unlisten()
   }
 })
 
-test('the release digest covers ordered rows once across batch boundaries', () => {
-  const file = [Buffer.from('data'), 'text/plain'],
-    assets = new Map(
-      Array.from({ length: 2600 }, (_, i) => ['图标-' + i, file])
-    ),
-    pages = new Map([['index.html', file]]),
-    [asset_li, , hash] = manifest([assets, pages]),
-    expected = createHash('sha3-256')
-      .update(JSON.stringify([memoryInventory(assets), memoryInventory(pages)]))
-      .digest('hex')
-  expect(asset_li.size).toBe(2600)
-  expect([...batches(asset_li, [])].map(([rows]) => rows.length)).toEqual([
-    1024, 1024, 552
-  ])
-  expect(hash).toBe(expected)
-})
-
-test('the first boot precedes HTML across batches, replacements switch last', async () => {
+test('the first boot precedes HTML and subsequent replacements switch last', async () => {
   const writes = [],
     adapter = { unsafe: (sql, args) => ({ values: () => q(sql, args) }) },
     row = (text) => [Buffer.from(text), 'text/javascript'],
-    pages = new Map(
-      Array.from({ length: 1030 }, (_, i) => ['0-' + i, row('a')])
-    ),
+    pages = new Map([
+      ['0-0', row('a')],
+      ['index.html', row('home')]
+    ]),
     assets = new Map([['bundle', row('js')]]),
+    [, baseConnect] = memStore(),
+    connect = async (bucket) => {
+      const [put, get] = await baseConnect(bucket)
+      return [
+        async (key, bytes, type, digest) => {
+          if (!key.startsWith('.dist/')) writes.push(key)
+          await put(key, bytes, type, digest)
+        },
+        get
+      ]
+    },
     run = () =>
       send(
         adapter,
@@ -795,9 +702,8 @@ test('the first boot precedes HTML across batches, replacements switch last', as
         ['boot-assets', 'boot-pages'],
         4,
         [],
-        async () => [async (key) => writes.push(key)]
+        connect
       )
-  pages.set('index.html', row('home'))
   await run()
   writes.length = 0
   pages.set('B.js', row('first'))
@@ -824,33 +730,33 @@ test('same path in two buckets stays independent across changes and removals', a
       ['index.html', value('home')]
     ]),
     writes = [],
-    publish = (cdn) =>
+    [, baseConnect] = memStore(),
+    connect = async (bucket) => {
+      const [put, get] = await baseConnect(bucket)
+      return [
+        async (key, bytes, type, digest) => {
+          if (!key.startsWith('.dist/')) writes.push([bucket, key])
+          await put(key, bytes, type, digest)
+        },
+        get
+      ]
+    },
+    publish = () =>
       send(
         adapter,
         host,
         [asset_map, page_map, []],
-        [cdn, 'main-bucket'],
+        ['asset-bucket', 'main-bucket'],
         2,
         [],
-        async (bucket) => [async (key) => writes.push([bucket, key])]
+        connect
       )
-  await publish('asset-bucket')
+  await publish()
   writes.length = 0
   page_map.set('same', value('changed'))
-  expect(await publish('asset-bucket')).toBe(1)
+  expect(await publish()).toBe(1)
   expect(writes).toEqual([['main-bucket', 'same']])
   asset_map.delete('same')
-  expect(await publish('asset-bucket')).toBe(1)
-  expect(
-    await q(
-      "select b.endpoint,o.unused_since_ts is null from object o join bucket b on b.id=o.bucket_id where o.key='same' order by 1"
-    )
-  ).toEqual([
-    ['asset-bucket', false],
-    ['main-bucket', true]
-  ])
-  await expect(publish('other-bucket')).rejects.toThrow(
-    'Migrate the active manifest'
-  )
-  expect(await publish('asset-bucket')).toBe(0)
+  expect(await publish()).toBe(1)
+  expect(await publish()).toBe(0)
 })

@@ -51,7 +51,7 @@ export default async (host, cdn, phase) => {
       )
       phase('加载上传凭据')
       const [region, pair] = await bucketAccess(endpoint)
-      return signed(endpoint, region, pair, is_asset)
+      return signed(endpoint, region, pair)
     }
   for (const [name, , kind] of route_li)
     if (name === host) provider_set.add(kind)

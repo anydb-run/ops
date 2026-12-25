@@ -62,27 +62,13 @@ const DEFAULT_CONCURRENCY = 16,
     )
     signal.throwIfAborted()
   },
-  // Revalidate after every asynchronous resume check and every retry. A buffer
-  // may change while waiting, but the metadata must match the bytes we send.
-  write = async (put, key, bytes, type, signal, expected, retryWait, reuse) => {
+  write = async (put, key, bytes, type, signal, expected, retryWait) => {
     for (let i = 0; !signal.aborted; ++i) {
-      let stored = false
-      if (reuse) {
-        try {
-          stored = await reuse(key, expected, type, i > 0)
-        } catch (error) {
-          await retryWait(key, i, error, true, signal)
-          continue
-        }
-      }
-      if (signal.aborted) return false
-      if (digest(type, bytes) !== expected) throw Error('Build changed: ' + key)
-      if (stored === true) return false
       try {
         await put(key, bytes, type, expected)
         return true
       } catch (error) {
-        await retryWait(key, i, error, false, signal)
+        await retryWait(key, i, error, signal)
       }
     }
   }
@@ -122,16 +108,7 @@ export const concurrency = (value = DEFAULT_CONCURRENCY) => {
     return rowSort(row_li)
   },
   upload = (put, file_map, row_li, ...option_li) =>
-    transfer(
-      put,
-      (key, mime) => {
-        const [bytes, type] = file_map.get(key)
-        if (type !== mime) throw Error('Changed MIME: ' + key)
-        return bytes
-      },
-      row_li,
-      ...option_li
-    ),
+    transfer(put, (key) => file_map.get(key)[0], row_li, ...option_li),
   diskUpload = async (put, root, row_li, ...option_li) => {
     const base = await realpath(root),
       read = async (key) => {
@@ -150,7 +127,6 @@ const transfer = async (
   parallel = DEFAULT_CONCURRENCY,
   uploaded,
   retrying,
-  reuse,
   signal
 ) => {
   concurrency(parallel)
@@ -171,17 +147,12 @@ const transfer = async (
         await sleep(Math.ceil(left), undefined, { signal })
       }
     },
-    retryWait = async (key, index, error, checking, signal) => {
+    retryWait = async (key, index, error, signal) => {
       signal.throwIfAborted()
       const code = error?.code
       if (index >= MAX_RETRIES || PERMANENT.has(code)) {
         const reason = PERMANENT.has(code) ? code : 'retry limit'
-        throw Error(
-          (checking ? 'S3 check failed ' : 'S3 write failed ') +
-            key +
-            ' ' +
-            reason
-        )
+        throw Error('S3 write failed ' + key + ' ' + reason)
       }
       const delay = RETRY_BASE_MS * (2 ** index + Math.random()),
         until = performance.now() + delay
@@ -196,10 +167,8 @@ const transfer = async (
     async ([key, expected, mime], signal) => {
       if (resume > performance.now()) await wait(signal)
       const start = performance.now(),
-        bytes = await read(key, mime)
-      if (
-        await write(put, key, bytes, mime, signal, expected, retryWait, reuse)
-      )
+        bytes = await read(key)
+      if (await write(put, key, bytes, mime, signal, expected, retryWait))
         uploaded?.(key, Buffer.byteLength(bytes), performance.now() - start)
     },
     signal
