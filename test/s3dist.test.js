@@ -247,6 +247,8 @@ test('incremental release sends only delta, queues only mutable URLs and drains 
       host,
       new URL('https://example.test/bucket'),
       edges,
+      null,
+      undefined,
       async () => 0
     )
   await processBatch()
@@ -365,7 +367,7 @@ test('bounded origin and CDN checks, independent URL progress and submission ret
   )
   const checks = async (name, ip, path) =>
       ip === '104.21.32.1' && path === '/p0' && stale ? 1 : 0,
-    run = () => purge(adapter, host, origin, edges, checks)
+    run = () => purge(adapter, host, origin, edges, null, undefined, checks)
   expect(await run()).toEqual([195, 30])
   expect(
     await q(

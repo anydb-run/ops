@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
-import deploy from './deploy.js'
-import load from './load.js'
+import deploy, { DEPLOY_PENDING, DEPLOY_SKIP } from './deploy.js'
+import load, { SITE_ESA, SITE_HOST } from './load.js'
 
 export default async (esa_only = false) => {
   const {
@@ -19,13 +19,16 @@ export default async (esa_only = false) => {
     throw new Error('Expected a site domain with --apply')
   const sites = await load(),
     selected = sites.filter(
-      ([domain, , esa]) =>
-        (!args.length || args[0] === domain) && (!esa_only || esa)
+      (site) =>
+        (!args.length || args[0] === site[SITE_HOST]) &&
+        (!esa_only || site[SITE_ESA])
     )
   if (!selected.length) throw new Error('No matching site')
   for (const site of selected) {
     try {
-      if (!(await deploy(sites, site, apply, esa_only, wait))) {
+      const status = await deploy(sites, site, apply, esa_only, wait)
+      if (status === DEPLOY_SKIP) continue
+      if (status === DEPLOY_PENDING) {
         if (apply) process.exitCode = 2
         return
       }

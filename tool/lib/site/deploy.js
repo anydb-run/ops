@@ -1,44 +1,64 @@
 import { EDGE_ESA, EDGE_CF_SAAS, EDGE_ONE } from 'conf/site/_.js'
 import { dnsLineEmpty, dnsOpen, dnsSync } from 'lib/cloud/huawei/dns/record.js'
 import b2 from './b2.js'
+import {
+  SITE_CF,
+  SITE_DNS,
+  SITE_ESA,
+  SITE_FLAT,
+  SITE_HOST,
+  SITE_LINE_LI,
+  SITE_SOURCE,
+  SITE_ZONE
+} from './load.js'
 import { configLoad } from 'lib/conf.js'
 
-export const lineRecords = (lines, records, entry) => {
-  const targets = new Map(records.map(([name, , value]) => [name, value]))
-  return lines.flatMap(([name, line, kind, cname]) => {
-    const target =
-      kind === EDGE_ESA
-        ? targets.get(name)
-        : kind === EDGE_ONE
-          ? cname
-          : kind === EDGE_CF_SAAS
-            ? entry
-            : undefined
-    return typeof target === 'string' && target
-      ? [[name, 'CNAME', target, line]]
-      : []
-  })
-}
+const DEPLOY_OK = 0
 
-export const cnameFilter = (domain, flat, desired) =>
-  desired.filter(([name, , target, line]) => {
-    if (name !== domain) return true
-    const match = flat.find(([key]) => key === line)
-    if (!match) return true
-    if (match[1] !== target)
-      throw Error('Update FLATTEN target before switching DNS')
-    return false
-  })
+export const DEPLOY_PENDING = 1,
+  DEPLOY_SKIP = 2,
+  lineRecords = (lines, records, entry) => {
+    const targets = new Map(records.map(([name, , value]) => [name, value]))
+    return lines.flatMap(([name, line, kind, cname]) => {
+      const target =
+        kind === EDGE_ESA
+          ? targets.get(name)
+          : kind === EDGE_ONE
+            ? cname
+            : kind === EDGE_CF_SAAS
+              ? entry
+              : undefined
+      return typeof target === 'string' && target
+        ? [[name, 'CNAME', target, line]]
+        : []
+    })
+  },
+  cnameFilter = (domain, flat, desired) =>
+    desired.filter(([name, , target, line]) => {
+      if (name !== domain) return true
+      const match = flat.find(([key]) => key === line)
+      if (!match) return true
+      if (match[1] !== target)
+        throw Error('Update FLATTEN target before switching DNS')
+      return false
+    })
 
 export default async (site_li, selected, apply, esa_only, wait) => {
-  const [domain, dns, esa, cf, lines, source, , flat = [], zone = domain] =
-    selected
+  const domain = selected[SITE_HOST],
+    dns = selected[SITE_DNS],
+    esa = selected[SITE_ESA],
+    cf = selected[SITE_CF],
+    lines = selected[SITE_LINE_LI],
+    source = selected[SITE_SOURCE],
+    flat = selected[SITE_FLAT] ?? [],
+    zone = selected[SITE_ZONE] ?? domain
   if (
     cf &&
     !esa_only &&
     site_li.some(
-      ([, , , file, , spec]) =>
-        file === cf && new URL(spec[1]).origin !== new URL(source[1]).origin
+      (site) =>
+        site[SITE_CF] === cf &&
+        new URL(site[SITE_SOURCE][1]).origin !== new URL(source[1]).origin
     )
   )
     throw Error('Use one B2 region per Cloudflare zone')
@@ -47,7 +67,7 @@ export default async (site_li, selected, apply, esa_only, wait) => {
     namesApi = useCf && (await import('lib/cloud/cloudflare/saas/hostname.js')),
     ctx = useCf ? await cfApi.cloudOpen(cf) : null,
     activate = ctx && (await namesApi.hostnamePlan(ctx, domain))
-  if (ctx && !activate) return
+  if (ctx && !activate) return DEPLOY_SKIP
 
   const [storage, { default: dns_cred }] = await Promise.all([
       b2(source, apply),
@@ -101,10 +121,17 @@ export default async (site_li, selected, apply, esa_only, wait) => {
         key,
         wildcard
           ? await setup(file, zone, req, apply)
-          : await setup(file, zone, name, source[1], apply, req, wait, {
-              entry: ctx?.[2],
-              subnet: flat.find(([id]) => id === line)?.[2]
-            })
+          : await setup(
+              file,
+              zone,
+              name,
+              source[1],
+              apply,
+              req,
+              wait,
+              ctx?.[2] ?? '',
+              flat.find(([id]) => id === line)?.[2] ?? ''
+            )
       )
     }
     const target = targets.get(key)
@@ -118,9 +145,9 @@ export default async (site_li, selected, apply, esa_only, wait) => {
         console.warn(
           'Default route active. Mainland route pending, rerun after verification.'
         )
-        return false
+        return DEPLOY_PENDING
       }
     }
   }
-  return true
+  return DEPLOY_OK
 }

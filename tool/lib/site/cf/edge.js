@@ -14,9 +14,11 @@ export default async ([zone, name, entry, smart], site_li, apply) => {
   if (origins.size !== 1)
     throw new Error('Use one B2 download region per Cloudflare zone')
   const [origin] = origins,
-    records = await zone('dns_records?name=' + entry),
-    [row] = records,
-    ssl = await zone('settings/ssl')
+    [records, ssl] = await Promise.all([
+      zone('dns_records?name=' + entry),
+      zone('settings/ssl')
+    ]),
+    [row] = records
   if (!['full', 'strict'].includes(ssl.value))
     throw new Error('Expected HTTPS origin mode')
   if (
@@ -34,7 +36,7 @@ export default async ([zone, name, entry, smart], site_li, apply) => {
   const targets = await zoneSites(zone, name, site_li),
     plans = await zonePlan(zone, targets)
   await zoneSettingsSync(zone, apply, smart)
-  if (apply) for (const write of plans) if (write) await write()
+  if (apply) await Promise.all(plans.map((write) => write()))
   if (row) return
   console.log('Cloudflare sync proxied CNAME')
   if (apply)

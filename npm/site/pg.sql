@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS purge_task (
 CREATE SEQUENCE IF NOT EXISTS purge_ticket_seq CACHE 256;
 CREATE INDEX IF NOT EXISTS purge_due ON purge_task
   (site_id,priority DESC,next_ts,id) WHERE next_ts IS NOT NULL;
+CREATE INDEX IF NOT EXISTS purge_priority ON purge_task
+  (site_id) WHERE priority;
 
 ALTER SEQUENCE purge_task_id_seq CACHE 2048;
 

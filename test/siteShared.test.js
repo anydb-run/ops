@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { compile, zonePlan } from '../tool/lib/site/cf/shared.js'
-import { siteRules } from '../tool/lib/site/cf/rule_li.js'
 import { rules } from '../tool/lib/site/eo/rule_li.js'
 import { originHost } from '../tool/lib/site/edgeOne.js'
 import { bucketName } from 'conf/site/_/base.js'
@@ -19,14 +18,12 @@ const site = (name, index = 'index.html') => [
   fixture = async () => {
     const sets = new Map(),
       writes = []
-    for (const [host, storage] of sites) {
-      for (const [phase, items] of await siteRules(host, storage)) {
-        if (!sets.has(phase))
-          sets.set(phase, { id: phase, version: '1', rules: [] })
-        const { rules } = sets.get(phase)
-        for (const item of items)
-          rules.push({ ...item, id: String(rules.length) })
-      }
+    for (const [phase, items] of await compile(sites.slice(0, 2))) {
+      sets.set(phase, {
+        id: phase,
+        version: '1',
+        rules: items.map((item, i) => ({ ...item, id: String(i) }))
+      })
     }
     const zone = (path, method, data) => {
       if (!method) return structuredClone(sets.get(path.split('/')[2]))
@@ -78,7 +75,7 @@ test('merge in place, preserve unmanaged rules and skip every second write', asy
   const plans = await zonePlan(zone, sites)
   expect(writes).toHaveLength(0)
   for (const write of plans) await write()
-  expect(writes).toHaveLength(6)
+  expect(writes).toHaveLength(5)
   expect(sets.get(headers).rules[0]).toEqual(custom)
   expect(await zonePlan(zone, sites)).toEqual([])
 })
@@ -87,7 +84,9 @@ test('concurrent edits and interleaved external rules block replacement', async 
     [write] = await zonePlan(zone, sites)
   sets.get(transform).version = 'changed'
   await expect(write()).rejects.toThrow('changed')
-  sets.get(headers).rules.splice(1, 0, { ref: 'unrelated' })
+  sets.get('http_response_cache_settings').rules.splice(1, 0, {
+    ref: 'unrelated'
+  })
   await expect(zonePlan(zone, sites)).rejects.toThrow('Interleaved')
   expect(writes).toHaveLength(0)
 })

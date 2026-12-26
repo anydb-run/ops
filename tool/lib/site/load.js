@@ -175,21 +175,37 @@ export const certSite = ([name, , , , , , , , zone = name]) => name === zone,
     ]
   }
 
+export const SITE_HOST = 0,
+  SITE_DNS = 1,
+  SITE_ESA = 2,
+  SITE_CF = 3,
+  SITE_LINE_LI = 4,
+  SITE_SOURCE = 5,
+  SITE_LEGACY = 6,
+  SITE_FLAT = 7,
+  SITE_ZONE = 8
+
 export default async () => {
-  const sites = [],
+  const file_li = siteFiles(ROOT + '/site'),
+    loaded_li = await Promise.all(
+      file_li.map(async (file) => {
+        const domain = file.slice(0, -3),
+          {
+            default: config,
+            SYNC_ALIYUN_CDN: legacy,
+            FLATTEN: flat
+          } = await configLoad('site/' + file)
+        return [domain, siteConfig(domain, config, legacy, flat)]
+      })
+    ),
+    sites = [],
     hosts = new Set(),
     names = new Set()
-  for (const file of siteFiles(ROOT + '/site')) {
-    const domain = file.slice(0, -3),
-      {
-        default: config,
-        SYNC_ALIYUN_CDN: legacy,
-        FLATTEN: flat
-      } = await configLoad('site/' + file),
-      site = siteConfig(domain, config, legacy, flat),
-      [, , esa] = site
-    check(!hosts.has(site[0]), 'Duplicate site hostname')
-    hosts.add(site[0])
+  for (const [domain, site] of loaded_li) {
+    const host = site[SITE_HOST],
+      esa = site[SITE_ESA]
+    check(!hosts.has(host), 'Duplicate site hostname')
+    hosts.add(host)
     if (esa) {
       const key = esa + '/' + routineName(domain)
       check(!names.has(key), 'Conflicting ESA routine names')

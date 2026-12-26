@@ -1,55 +1,14 @@
-import { isDeepStrictEqual } from 'node:util'
 import { BOOT_PATH } from 'conf/site/_/cache.js'
 import { BUCKET_PREFIX } from 'conf/site/_/base.js'
 import sha256Hex from 'lib/crypto/sha256Hex.js'
 import cache from 'lib/cloud/cloudflare/cdn/cache.js'
 import cfHeader from 'lib/cloud/cloudflare/cdn/header.js'
 
-const equal = (row, desired) =>
-    Object.keys(desired).every((key) =>
-      isDeepStrictEqual(row[key], desired[key])
-    ),
-  phaseRead = async (zone, phase) => {
+export const phaseRead = async (zone, phase) => {
     try {
       return await zone('rulesets/phases/' + phase + '/entrypoint')
     } catch (err) {
       if (err.status !== 404 || err.apiCode !== 10003) throw err
-    }
-  }
-
-export { phaseRead }
-
-export const phasePlan = async (zone, phase, desired) => {
-    const current = await phaseRead(zone, phase),
-      rows = current?.rules ?? [],
-      planned = []
-    for (const item of desired) {
-      const [row, duplicate] = rows.filter((r) => r.ref === item.ref)
-      if (
-        duplicate ||
-        (row &&
-          (!row.id ||
-            (row.description !== item.description &&
-              row.description !== 'Managed site: ' + item.ref)))
-      )
-        throw new Error('Cloudflare rule conflict')
-      if (!row || !equal(row, item)) planned.push([row?.id, item])
-    }
-    if (!planned.length) return
-    console.log('Cloudflare ' + phase + ' changes: ' + planned.length)
-    return async () => {
-      if (!current) {
-        await zone('rulesets', 'POST', {
-          name: 'Site ' + phase,
-          kind: 'zone',
-          phase,
-          rules: desired
-        })
-        return
-      }
-      const prefix = 'rulesets/' + current.id + '/rules'
-      for (const [id, item] of planned)
-        await zone(id ? prefix + '/' + id : prefix, id ? 'PATCH' : 'POST', item)
     }
   },
   siteRules = async (domain, [base, index]) => {

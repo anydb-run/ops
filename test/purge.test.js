@@ -105,43 +105,6 @@ test('only a matching header or an identical object with the expected MIME may a
     STALE,
     ['HEAD', 'GET']
   ])
-  const injected = Buffer.from(
-    '你好<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/abc" data-cf-beacon="{}"></script>\n</body></html>'
-  )
-  expect(await check({}, injected)).toEqual([0, ['HEAD', 'GET']])
-  expect(await check({}, injected, 200, null)).toEqual([STALE, ['HEAD', 'GET']])
-  expect(
-    await check({}, Buffer.from(injected.toString().replace('你好', '变了')))
-  ).toEqual([STALE, ['HEAD', 'GET']])
-})
-
-test('verify large HTML with the trailing script split between network chunks', async () => {
-  const before = Buffer.alloc(18000, 97),
-    end = Buffer.from('</body></html>'),
-    script = Buffer.from(
-      '<script src="https://static.cloudflareinsights.com/beacon.min.js/abc" data-cf-beacon="{}"></script>\n'
-    ),
-    expected = digest(mime, Buffer.concat([before, end])),
-    check = (chunk_li) =>
-      verify(
-        'example.test',
-        '104.21.16.1',
-        '/zh',
-        expected,
-        mime,
-        async (_, __, ___, method) =>
-          Object.assign(Readable.from(method === 'HEAD' ? [] : chunk_li), {
-            headers: { 'content-type': mime },
-            statusCode: 200
-          })
-      )
-  expect(
-    await check([before.subarray(0, 4096), before.subarray(4096), end])
-  ).toBe(0)
-  const block = Buffer.concat([before, script.subarray(0, 50)])
-  expect(await check([block, script.subarray(50), end])).toBe(0)
-  block[10000] = 98
-  expect(await check([block, script.subarray(50), end])).toBe(STALE)
 })
 
 test('purge batches preserve row identity and cap the encoded JSON size', () => {

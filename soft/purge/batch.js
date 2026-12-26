@@ -80,11 +80,10 @@ const ORIGIN = 0,
       const [addresses] = edge_map.get(kind),
         ip_li = await addresses(path)
       if (!ip_li.length) return UNAVAILABLE
-      for (const ip of ip_li) {
-        const code = await inspect(host, ip, path, expected, mime)
-        if (code) return code
-      }
-      return 0
+      const code_li = await Promise.all(
+        ip_li.map((ip) => inspect(host, ip, path, expected, mime))
+      )
+      return code_li.find(Boolean) ?? 0
     } catch {
       return UNAVAILABLE
     }

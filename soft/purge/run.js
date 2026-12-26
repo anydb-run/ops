@@ -13,9 +13,9 @@ export default async (
   host,
   origin,
   edge_map,
-  inspect = verify,
   priority = null,
-  signal
+  signal,
+  inspect = verify
 ) => {
   const until = performance.now() + WINDOW_MS,
     expired = () => performance.now() >= until,

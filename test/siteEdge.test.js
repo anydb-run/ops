@@ -1,10 +1,6 @@
 import { siteRequest } from 'lib/cloud/cloudflare/zone.js'
 import { expect, test } from 'bun:test'
-import {
-  phasePlan,
-  siteRules,
-  zoneSettingsSync
-} from '../tool/lib/site/cf/rule_li.js'
+import { siteRules, zoneSettingsSync } from '../tool/lib/site/cf/rule_li.js'
 import {
   hostnamePlan,
   hostnameCheck
@@ -86,58 +82,6 @@ test('edge and browser TTLs match and ignore dots in the bucket name', async () 
   expect(assets.map((r) => r.action_parameters['max-age'].value)).toEqual([
     31536000, 60
   ])
-  const rows = ttl.map((row, i) => ({ ...row, id: String(i) }))
-  expect(
-    await phasePlan(
-      () => ({ rules: rows }),
-      'http_response_cache_settings',
-      ttl
-    )
-  ).toBeUndefined()
-})
-
-test('display names describe the site and migrate once without changing rule references', async () => {
-  const groups = await siteRules(domain, [base, 'index.html']),
-    names = new Set()
-  for (const [phase, [item]] of groups) {
-    const row = {
-        ...item,
-        id: 'original',
-        description: 'Managed site: ' + item.ref
-      },
-      zone = (path, method, data) => {
-        if (!method) return { id: 'set', rules: [row] }
-        expect(method).toBe('PATCH')
-        expect(path).toBe('rulesets/set/rules/original')
-        expect(data.ref).toBe(row.ref)
-        Object.assign(row, data)
-      },
-      write = await phasePlan(zone, phase, [item])
-    await write()
-    expect(row.description).toStartWith(domain + ' · ')
-    expect(row.description).not.toContain(item.ref)
-    names.add(row.description)
-    expect(await phasePlan(zone, phase, [item])).toBeUndefined()
-  }
-  expect(names.size).toBe(groups.length)
-})
-
-test('native rule updates leave existing rules and their order intact', async () => {
-  const [[phase, [rule]]] = await siteRules(domain, [base, 'index.html']),
-    other = { id: '1', description: 'unrelated' },
-    rules = [other, { ...rule, expression: 'old', id: '2' }],
-    writes = [],
-    zone = (path, method, data) => {
-      if (!method) return { id: 'group', rules }
-      writes.push([path, method])
-      Object.assign(rules[1], data)
-    }
-  const write = await phasePlan(zone, phase, [rule])
-  expect(writes).toHaveLength(0)
-  await write()
-  expect(await phasePlan(zone, phase, [rule])).toBeUndefined()
-  expect(writes).toEqual([['rulesets/group/rules/2', 'PATCH']])
-  expect(rules[0]).toBe(other)
 })
 
 test('shared dictionary passthrough defaults on independently of tiered cache', async () => {

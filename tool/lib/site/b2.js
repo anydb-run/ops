@@ -8,7 +8,8 @@ export default async (source, apply) => {
   if (index === null) return [base, null]
   const home = await fetch(base + '/' + index, {
     method: 'HEAD',
-    redirect: 'manual'
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000)
   })
   if (
     home.status !== 200 ||

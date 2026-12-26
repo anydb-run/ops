@@ -2,7 +2,7 @@ import certConfig from '../cert.js'
 import sha256Hex from 'lib/crypto/sha256Hex.js'
 import api from 'lib/cloud/cloudflare/api.js'
 import { configLoad } from 'lib/conf.js'
-import load, { certSite } from '../load.js'
+import load, { SITE_LINE_LI, SITE_ZONE, certSite } from '../load.js'
 import { EDGE_ONE } from 'conf/site/_.js'
 import { cloudOpen } from './edge.js'
 
@@ -11,7 +11,9 @@ export const cleanupConfig = async (sites, read = configLoad) => {
   const accounts = new Map(),
     scopes = [],
     seen = new Set()
-  for (const [, , , , lines, , , , zone] of sites) {
+  for (const site of sites) {
+    const lines = site[SITE_LINE_LI],
+      zone = site[SITE_ZONE]
     for (const [domain, , kind, auto, file] of lines) {
       if (kind !== EDGE_ONE || auto !== true || domain.startsWith('*.'))
         continue

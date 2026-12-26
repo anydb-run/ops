@@ -40,9 +40,9 @@ test('service lifetime stops new claims after the active batch is acknowledged',
         'example.test',
         new URL('https://example.test/bucket'),
         new Map([[2, []]]),
-        inspect,
         true,
-        signal
+        signal,
+        inspect
       )
     expect(result).toEqual([8, 0])
   }, 20)

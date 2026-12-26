@@ -29,7 +29,6 @@ const check = async (db, site_li) => {
             host,
             origin,
             edgeMap(),
-            undefined,
             priority,
             signal
           )

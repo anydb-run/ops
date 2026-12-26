@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { storageOpen } from 'lib/cloud/backblaze/b2/bucket.js'
 import { cloudOpen } from '../lib/site/cf/edge.js'
 import { zonePlan, zoneSites } from '../lib/site/cf/shared.js'
-import load from '../lib/site/load.js'
+import load, { SITE_CF, SITE_HOST, SITE_SOURCE } from '../lib/site/load.js'
 
 const {
   positionals,
@@ -16,8 +16,11 @@ if (positionals.length !== 1)
   throw Error('Expected one configured site hostname')
 
 try {
-  const [host, , , file, , source] =
-    (await load()).find(([name]) => name === positionals[0]) ?? []
+  const loaded = await load(),
+    found = loaded.find((site) => site[SITE_HOST] === positionals[0]),
+    host = found?.[SITE_HOST],
+    file = found?.[SITE_CF],
+    source = found?.[SITE_SOURCE]
   if (!file) throw Error('Missing Cloudflare site')
   const [zone, name, entry] = await cloudOpen(file),
     [, , base] = await storageOpen(source),
@@ -31,11 +34,11 @@ try {
     record.content !== new URL(base).hostname
   )
     throw Error('Unexpected shared origin')
-  const sites = await zoneSites(zone, name, [], new URL(base).origin)
+  const sites = await zoneSites(zone, name, [], new URL(base).origin, loaded)
   if (!sites.some(([domain]) => host === domain))
     throw Error('Site has no active Cloudflare route')
   const plans = await zonePlan(zone, sites)
-  if (apply) for (const write of plans) await write()
+  if (apply) await Promise.all(plans.map((write) => write()))
   console.log(
     'Cloudflare',
     sites.length,

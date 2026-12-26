@@ -16,44 +16,67 @@ const LIMIT = 4096,
     'config'
   ],
   managed =
-    /^ops_(shared|[0-9a-f]{16})_(path|slash|dir|html|headers|cache|boot|ttl_home|ttl_stable|ttl_file|ttl_other|ttl_404|config)(?:_\d+)?$/,
+    /^ops_shared_(path|slash|headers|cache|boot|ttl_home|ttl_stable|ttl_file|ttl_other|ttl_404|config)(?:_\d+)?$/,
+  siteRuleRef =
+    /^ops_[0-9a-f]{16}_(path|slash|headers|cache|boot|ttl_home|ttl_stable|ttl_file|ttl_other|ttl_404|config)(?:_\d+)?$/,
   publicRule = ({ version: _version, last_updated: _updated, ...rule }) => rule,
-  predicate = (groups) => {
-    const parts = Array.from(
-      groups,
-      ([condition, hosts]) =>
-        'http.host in {' +
-        hosts.map((host) => JSON.stringify(host)).join(' ') +
-        '}' +
-        condition
-    )
-    return parts.length === 1 ? parts[0] : '(' + parts.join(') or (') + ')'
-  },
   pack = (entries) => {
     const output = []
     let groups = new Map(),
-      last
+      len = 0
     for (const [domain, condition] of entries) {
-      const hosts = groups.get(condition) ?? []
-      hosts.push(domain)
-      groups.set(condition, hosts)
-      const expression = predicate(groups)
-      if (expression.length <= LIMIT) {
-        last = expression
+      const token = JSON.stringify(domain),
+        hosts = groups.get(condition)
+      let delta
+      if (hosts) {
+        delta = 1 + token.length
+      } else {
+        const part_len =
+          'http.host in {}'.length + token.length + condition.length
+        if (groups.size === 0) delta = part_len
+        else if (groups.size === 1) delta = 2 + '() or ()'.length - 2 + part_len
+        else delta = ' or ()'.length + part_len
+      }
+      if (len + delta <= LIMIT) {
+        if (hosts) hosts.push(domain)
+        else groups.set(condition, [domain])
+        len += delta
         continue
       }
-      if (!last) throw Error('Cloudflare expression too long')
-      output.push(last)
+      if (!groups.size) throw Error('Cloudflare expression too long')
+      const parts = Array.from(
+        groups,
+        ([cond, list]) =>
+          'http.host in {' +
+          list.map((host) => JSON.stringify(host)).join(' ') +
+          '}' +
+          cond
+      )
+      output.push(
+        parts.length === 1 ? parts[0] : '(' + parts.join(') or (') + ')'
+      )
       groups = new Map([[condition, [domain]]])
-      last = predicate(groups)
-      if (last.length > LIMIT) throw Error('Cloudflare expression too long')
+      len = 'http.host in {}'.length + token.length + condition.length
+      if (len > LIMIT) throw Error('Cloudflare expression too long')
     }
-    if (last) output.push(last)
+    if (groups.size) {
+      const parts = Array.from(
+        groups,
+        ([cond, list]) =>
+          'http.host in {' +
+          list.map((host) => JSON.stringify(host)).join(' ') +
+          '}' +
+          cond
+      )
+      output.push(
+        parts.length === 1 ? parts[0] : '(' + parts.join(') or (') + ')'
+      )
+    }
     return output
   }
 
 // Use the exact host guard as a set. Keep all provider-specific predicates intact.
-export const compile = async (sites, legacy = new Map()) => {
+export const compile = async (sites) => {
   if (!sites.length) throw Error('Missing Cloudflare hosts')
   const phases = new Map(),
     seen = new Set()
@@ -65,11 +88,9 @@ export const compile = async (sites, legacy = new Map()) => {
     seen.add(domain)
     for (const [phase, items] of await siteRules(domain, storage)) {
       if (!phases.has(phase)) phases.set(phase, new Map())
-      if (!legacy.has(phase)) legacy.set(phase, new Set())
       const slots = phases.get(phase)
       for (const item of items) {
-        legacy.get(phase).add(item.ref)
-        const [, , key] = managed.exec(item.ref),
+        const [, key] = siteRuleRef.exec(item.ref),
           guard = 'http.host eq ' + JSON.stringify(domain)
         if (!item.expression.startsWith(guard))
           throw Error('Missing Cloudflare host guard')
@@ -110,22 +131,20 @@ export const compile = async (sites, legacy = new Map()) => {
   return result
 }
 
-const replace = (rows, desired, allow, hosts) => {
+const replace = (rows, desired, hosts) => {
   const output = [],
-    known = new Set()
+    known = new Set(),
+    id_map = new Map()
   let start = -1,
     end = -1
   for (const row of rows) {
+    id_map.set(row.ref, row.id)
     const match = managed.exec(row.ref)
     if (!match) {
       output.push(publicRule(row))
       continue
     }
-    const shared = match[1] === 'shared',
-      valid = shared
-        ? row.description?.startsWith('Site · ') ||
-          row.description === 'Site TTL ' + match[2].slice(4)
-        : allow.has(row.ref)
+    const valid = row.description?.startsWith('Site · ')
     const members = [
       ...row.expression.matchAll(
         /http\.host (?:eq "([a-z0-9.-]+)"|in \{([^}]+)\})/g
@@ -152,22 +171,27 @@ const replace = (rows, desired, allow, hosts) => {
     start < 0 ? output.length : start,
     0,
     ...desired.map((item) => {
-      const existing = rows.find((r) => r.ref === item.ref)
-      return existing ? { ...item, id: existing.id } : item
+      const id = id_map.get(item.ref)
+      return id ? { ...item, id } : item
     })
   )
   return output
 }
 
 export const zonePlan = async (zone, sites) => {
-  const legacy = new Map(),
-    phases = await compile(sites, legacy),
+  const phases = await compile(sites),
     hosts = new Set(sites.map(([name]) => name)),
+    entries = await Promise.all(
+      [...phases].map(async ([phase, desired]) => [
+        phase,
+        desired,
+        await phaseRead(zone, phase)
+      ])
+    ),
     plans = []
-  for (const [phase, desired] of phases) {
-    const current = await phaseRead(zone, phase),
-      old = current?.rules ?? [],
-      rules = replace(old, desired, legacy.get(phase), hosts),
+  for (const [phase, desired, current] of entries) {
+    const old = current?.rules ?? [],
+      rules = replace(old, desired, hosts),
       equal = (rows) =>
         isDeepStrictEqual(
           rows.map(publicRule).map(({ id: _id, ...rule }) => rule),
@@ -206,15 +230,21 @@ export const zoneSites = async (
   zone,
   name,
   selected,
-  origin = new URL(selected[0][1][0]).origin
+  origin = new URL(selected[0][1][0]).origin,
+  loaded
 ) => {
-  const { default: load } = await import('../load.js'),
+  const {
+      default: load,
+      SITE_CF,
+      SITE_HOST,
+      SITE_SOURCE
+    } = await import('../load.js'),
     rows = await phaseRead(zone, 'http_request_transform'),
     active = new Set(selected.map(([host]) => host)),
     sites = [],
     regions = new Set()
   for (const r of rows?.rules ?? []) {
-    if (managed.exec(r.ref)?.[2] !== 'path') continue
+    if (managed.exec(r.ref)?.[1] !== 'path') continue
     if (
       !/^http\.host (?:eq "[a-z0-9.-]+"|in \{"[a-z0-9.-]+"(?: "[a-z0-9.-]+")*\})$/.test(
         r.expression
@@ -224,7 +254,10 @@ export const zoneSites = async (
     for (const [, host] of r.expression.matchAll(/"([a-z0-9.-]+)"/g))
       active.add(host)
   }
-  for (const [host, , , cf, , source] of await load()) {
+  for (const site of loaded ?? (await load())) {
+    const host = site[SITE_HOST],
+      cf = site[SITE_CF],
+      source = site[SITE_SOURCE]
     if (!cf || cf.split('/').at(-1) !== name + '.js' || !active.has(host))
       continue
     const [, endpoint, index] = source,

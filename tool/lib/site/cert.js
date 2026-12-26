@@ -1,6 +1,13 @@
 import { basename } from 'node:path'
 import { configLoad } from 'lib/conf.js'
-import { certSite } from './load.js'
+import {
+  SITE_CF,
+  SITE_DNS,
+  SITE_ESA,
+  SITE_HOST,
+  SITE_LEGACY,
+  certSite
+} from './load.js'
 
 // Only the deploy process reads private files. Reuse an account across all sites.
 export default async (sites, read = configLoad) => {
@@ -18,8 +25,13 @@ export default async (sites, read = configLoad) => {
       }
       return indices.get(file)
     }
-  for (const [domain, dns, esa, cf, , , legacy] of sites.filter(certSite)) {
-    const index = await account(dns)
+  for (const site of sites.filter(certSite)) {
+    const domain = site[SITE_HOST],
+      dns = site[SITE_DNS],
+      esa = site[SITE_ESA],
+      cf = site[SITE_CF],
+      legacy = site[SITE_LEGACY],
+      index = await account(dns)
     domains.push([domain, index, esa ? await account(esa) : null, legacy])
     if (cf) saas.push([domain, basename(cf, '.js')])
   }

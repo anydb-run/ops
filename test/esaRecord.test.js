@@ -4,19 +4,18 @@ import record from 'lib/cloud/aliyun/esa/record.js'
 const DOMAIN = 'example.org',
   WILD = '*.' + DOMAIN,
   ZONE = 'edge.example.net',
-  ORIGIN = 'bucket.oss-cn-test.aliyuncs.com',
+  ORIGIN = 'f005.backblazeb2.com',
   row = (id, name, source = ORIGIN) => ({
     SiteId: 1,
     RecordId: id,
     RecordName: name,
     RecordType: 'CNAME',
-    RecordSourceType: 'OSS',
+    RecordSourceType: 'Domain',
     RecordCname: (name === DOMAIN ? 'apex.' : 'wild.') + ZONE,
     Proxied: true,
     HostPolicy: 'follow_origin_domain',
     BizName: 'web',
-    Data: { Value: source },
-    AuthConf: { AuthType: 'public' }
+    Data: { Value: source }
   }),
   mock = (row_li, write_li) => {
     const call = async (action, param_li, method) => {
@@ -79,7 +78,7 @@ test('bootstraps both names from the configured origin without a direct DNS reco
 })
 
 test('an interrupted origin change updates only stale records, even after duplicate cleanup', async () => {
-  const old = 'old.oss-cn-test.aliyuncs.com',
+  const old = 'f003.backblazeb2.com',
     row_li = [row(1, DOMAIN), row(2, WILD, old), row(3, WILD, old)],
     write_li = [],
     sync = mock(row_li, write_li)
