@@ -258,11 +258,18 @@ const SECRET_DIR_MODE = 0o700,
     }
     return { cert, key }
   },
-  createFileExclusiveAtomic = async (targetPath, dir, content, mode) => {
+  createFileExclusiveAtomic = async (
+    targetPath,
+    dir,
+    content,
+    mode,
+    tmpPrefix = SRS_SECRET_FILE,
+    label = 'SRS secret file'
+  ) => {
     const tmpPath = join(
       dir,
       '.' +
-        SRS_SECRET_FILE +
+        tmpPrefix +
         '.' +
         process.pid +
         '.' +
@@ -286,9 +293,7 @@ const SECRET_DIR_MODE = 0o700,
         const st = await fh.stat()
         if ((st.mode & 0o777) !== mode) {
           throw Error(
-            'Failed to enforce 0' +
-              mode.toString(8) +
-              ' mode on SRS secret file'
+            'Failed to enforce 0' + mode.toString(8) + ' mode on ' + label
           )
         }
         await fh.sync()
@@ -308,24 +313,24 @@ const SECRET_DIR_MODE = 0o700,
       }
     }
   },
-  classifyDirOpenError = async (secretDir, err) => {
+  classifyDirOpenError = async (secretDir, err, label = 'SRS secret') => {
     if (err?.code === 'ELOOP') {
-      return Error('Refusing symlink SRS secret directory: ' + secretDir)
+      return Error('Refusing symlink ' + label + ' directory: ' + secretDir)
     }
     if (err?.code === 'ENOTDIR') {
       try {
         const st = await lstat(secretDir)
         if (st.isSymbolicLink()) {
-          return Error('Refusing symlink SRS secret directory: ' + secretDir)
+          return Error('Refusing symlink ' + label + ' directory: ' + secretDir)
         }
       } catch {
         // Fall through to non-directory error when lstat fails during rejection.
       }
-      return Error('Refusing non-directory SRS secret path: ' + secretDir)
+      return Error('Refusing non-directory ' + label + ' path: ' + secretDir)
     }
     return err
   },
-  ensureSecretDir = async (secretDir) => {
+  ensureSecretDir = async (secretDir, label = 'SRS secret') => {
     let created = false
     try {
       await mkdir(secretDir, { mode: SECRET_DIR_MODE })
@@ -355,13 +360,13 @@ const SECRET_DIR_MODE = 0o700,
           constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
         )
       } catch (err) {
-        throw await classifyDirOpenError(secretDir, err)
+        throw await classifyDirOpenError(secretDir, err, label)
       }
       try {
         await dirFh.chmod(SECRET_DIR_MODE)
         const st = await dirFh.stat()
         if (!st.isDirectory() || (st.mode & 0o777) !== SECRET_DIR_MODE) {
-          throw Error('Failed to enforce 0700 mode on SRS secret directory')
+          throw Error('Failed to enforce 0700 mode on ' + label + ' directory')
         }
       } finally {
         await dirFh.close()
@@ -369,8 +374,8 @@ const SECRET_DIR_MODE = 0o700,
       return
     }
 
-    if (!(await assertSecretDirSafe(secretDir))) {
-      throw Error('Failed to create SRS secret directory: ' + secretDir)
+    if (!(await assertSecretDirSafe(secretDir, label))) {
+      throw Error('Failed to create ' + label + ' directory: ' + secretDir)
     }
   },
   parseMailNtMapping = (text) => {
@@ -488,10 +493,21 @@ const SECRET_DIR_MODE = 0o700,
     return entries
   }
 
-export { assertCleanString }
+export {
+  SECRET_FILE_MODE,
+  UINT_RE,
+  U64_MAX,
+  MAX_SAFE_BIGINT,
+  assertBoolean,
+  assertCleanString,
+  assertSafeInt,
+  createFileExclusiveAtomic,
+  ensureSecretDir,
+  hasControlChars
+}
 
-// Validate that an existing SRS secret directory is non-symlink, a directory, and private (0700 or stricter).
-export const assertSecretDirSafe = async (secretDir) => {
+// Validate that an existing secret directory is non-symlink, a directory, and private (0700 or stricter).
+export const assertSecretDirSafe = async (secretDir, label = 'SRS secret') => {
   let fh
   try {
     fh = await open(
@@ -500,16 +516,18 @@ export const assertSecretDirSafe = async (secretDir) => {
     )
   } catch (err) {
     if (err?.code === 'ENOENT') return false
-    throw await classifyDirOpenError(secretDir, err)
+    throw await classifyDirOpenError(secretDir, err, label)
   }
   try {
     const st = await fh.stat()
     if (!st.isDirectory()) {
-      throw Error('Refusing non-directory SRS secret path: ' + secretDir)
+      throw Error('Refusing non-directory ' + label + ' path: ' + secretDir)
     }
     if ((st.mode & 0o077) !== 0) {
       throw Error(
-        'Refusing insecure permissions on SRS secret directory: expected no group/other access'
+        'Refusing insecure permissions on ' +
+          label +
+          ' directory: expected no group/other access'
       )
     }
     return true
@@ -555,23 +573,23 @@ export const readRegularFileSafe = async (
   }
 }
 
-// Validate a 64-character hex SRS secret without echoing the input in errors.
-export const validateSrsSecretHex = (raw) => {
+// Validate a 64-character hex secret without echoing the input in errors.
+export const validateSrsSecretHex = (raw, label = 'srs_secret') => {
   if (typeof raw !== 'string') {
-    throw Error('Invalid srs_secret: expected 64-character hex string')
+    throw Error('Invalid ' + label + ': expected 64-character hex string')
   }
   const trimmed = raw.trim()
   if (!trimmed) {
-    throw Error('Invalid srs_secret: must not be empty')
+    throw Error('Invalid ' + label + ': must not be empty')
   }
   if (trimmed.startsWith('0x') || trimmed.startsWith('0X')) {
-    throw Error('Invalid srs_secret: 0x prefix not allowed')
+    throw Error('Invalid ' + label + ': 0x prefix not allowed')
   }
   if (!HEX_64_RE.test(trimmed)) {
-    throw Error('Invalid srs_secret: must be 64 ASCII hex characters')
+    throw Error('Invalid ' + label + ': must be 64 ASCII hex characters')
   }
   if (ALL_ZERO_64_RE.test(trimmed)) {
-    throw Error('Invalid srs_secret: must not be all-zero')
+    throw Error('Invalid ' + label + ': must not be all-zero')
   }
   return trimmed.toLowerCase()
 }
@@ -704,10 +722,10 @@ export const anydbMailNtBuild = (opts = {}) => {
       opts.tlsKeyPath,
       tlsEnabled
     ),
-    bucketResourceId =
-      opts.bucketResourceId === undefined || opts.bucketResourceId === null
-        ? undefined
-        : assertPositiveU64(opts.bucketResourceId, 'bucket_resource_id'),
+    bucketResourceId = assertPositiveU64(
+      opts.bucketResourceId,
+      'bucket_resource_id'
+    ),
     forwardHttpListen =
       opts.forwardHttpListen === undefined ||
       opts.forwardHttpListen === null ||
@@ -793,9 +811,7 @@ export const anydbMailNtBuild = (opts = {}) => {
     for (const item of trustedFblDomains) lines.push('  - ' + item)
   }
 
-  if (bucketResourceId !== undefined) {
-    lines.push('bucket_resource_id: ' + String(bucketResourceId))
-  }
+  lines.push('bucket_resource_id: ' + String(bucketResourceId))
   if (forwardHttpListen !== undefined) {
     lines.push('forward_http_listen: ' + forwardHttpListen)
   }
@@ -900,9 +916,13 @@ export const anydbMailNtValidate = (text) => {
     validateStringList(list, listKey)
   }
 
-  const bucketResourceId = entries.has('bucket_resource_id')
-    ? assertPositiveU64(entries.get('bucket_resource_id'), 'bucket_resource_id')
-    : undefined
+  if (!entries.has('bucket_resource_id')) {
+    throw Error('Invalid mail.nt: missing non-zero bucket_resource_id')
+  }
+  const bucketResourceId = assertPositiveU64(
+    entries.get('bucket_resource_id'),
+    'bucket_resource_id'
+  )
 
   if (entries.has('forward_http_listen')) {
     const rawListen = entries.get('forward_http_listen')
@@ -927,7 +947,7 @@ export const anydbMailNtValidate = (text) => {
     hasSrsSecret,
     hasTlsPair: Boolean(tlsCertPath && tlsKeyPath),
     tlsEnabled: tlsEnabled ?? null,
-    bucketResourceId: bucketResourceId ?? null,
+    bucketResourceId,
     fields: Array.from(entries.keys())
   }
 }

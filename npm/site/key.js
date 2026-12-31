@@ -1,4 +1,4 @@
-import { keyCheck } from '@webc.site/s3/key.js'
+import { keyCheck } from 'lib/s3/key.js'
 import { link, open, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 

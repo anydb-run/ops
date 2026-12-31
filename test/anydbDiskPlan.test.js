@@ -15,6 +15,8 @@ const fixture = async (dir) => {
     fail = '()=>{ throw Error("unexpected I/O") }'
   for (const name of [
     'anydb',
+    'anydbMail',
+    'anydbMailFiles',
     'anydbPki',
     'anydbSrvConfig',
     'deploy',

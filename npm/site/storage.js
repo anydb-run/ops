@@ -1,6 +1,6 @@
 import { B2_HISTORY_DAYS } from 'conf/site/_/base.js'
 import load from '../../tool/lib/site/load.js'
-import signed from '@webc.site/s3/page.js'
+import signed from 'lib/s3/page.js'
 import { bucketAccess, keyPath, keySave } from './key.js'
 import { bucketEnsure, storageOpen } from 'lib/cloud/backblaze/b2/bucket.js'
 import { corsEnsure, uploadKey } from 'lib/cloud/backblaze/b2/publish.js'

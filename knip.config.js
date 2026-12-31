@@ -32,6 +32,7 @@ export default {
         'soft/purge/token.js',
         'lib/nix/SOFT.js',
         'lib/net/easytier.js',
+        'lib/s3/dist.js',
         'lib/cloud/aliyun/cdn.js',
         'lib/cloud/aliyun/esa.js',
         'lib/cloud/huawei/dnsChallenge.js',

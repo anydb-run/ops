@@ -1,6 +1,6 @@
-import { concurrency } from '@webc.site/s3'
+import { concurrency } from 'lib/s3/index.js'
 import open from './db.js'
-import report, { BUILD, DB, S3 } from '@webc.site/s3/report.js'
+import report, { BUILD, DB, S3 } from 'lib/s3/report.js'
 import send from './send.js'
 import storage from './storage.js'
 

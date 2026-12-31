@@ -297,7 +297,21 @@ describe('anydbMail NestedText builder and validator', () => {
   })
 
   test('anydbMailNtBuild enforces strict validation and redacts srsSecret in errors', () => {
-    const base = { hostname: 'mx1.example.test', srsSecret: SAMPLE_SECRET }
+    const base = {
+      hostname: 'mx1.example.test',
+      srsSecret: SAMPLE_SECRET,
+      bucketResourceId: 1
+    }
+
+    expect(() =>
+      anydbMailNtBuild({
+        hostname: 'mx1.example.test',
+        srsSecret: SAMPLE_SECRET
+      })
+    ).toThrow('bucket_resource_id')
+    expect(() => anydbMailNtBuild({ ...base, bucketResourceId: null })).toThrow(
+      'bucket_resource_id'
+    )
 
     expect(() => anydbMailNtBuild({ ...base, enabled: 'true' })).toThrow()
     expect(() => anydbMailNtBuild({ ...base, hostname: '' })).toThrow()
@@ -408,16 +422,18 @@ describe('anydbMail NestedText builder and validator', () => {
     )
 
     const emptyLists = anydbMailNtValidate(
-      'hostname: mx1.example.test\nfbl_local_parts:\ntrusted_fbl_domains:\n'
+      'hostname: mx1.example.test\nfbl_local_parts:\ntrusted_fbl_domains:\nbucket_resource_id: 1\n'
     )
     expect(emptyLists.ok).toBe(true)
     const emptyCommaLists = anydbMailNtValidate(
-      'hostname: mx1.example.test\nfbl_local_parts: ,\ntrusted_fbl_domains:  ,  \n'
+      'hostname: mx1.example.test\nfbl_local_parts: ,\ntrusted_fbl_domains:  ,  \nbucket_resource_id: 1\n'
     )
     expect(emptyCommaLists.ok).toBe(true)
-    expect(anydbMailNtValidate('forward_http_listen: [::1]:8080\n').ok).toBe(
-      true
-    )
+    expect(
+      anydbMailNtValidate(
+        'forward_http_listen: [::1]:8080\nbucket_resource_id: 1\n'
+      ).ok
+    ).toBe(true)
 
     expect(() =>
       anydbMailNtValidate('port_li:\n  - 25\nports:\n  - 465\n')
@@ -434,6 +450,11 @@ describe('anydbMail NestedText builder and validator', () => {
     ).toThrow('conflicting fields')
 
     expect(() => anydbMailNtValidate('port_li:\n  - 0\n')).toThrow()
+    expect(() =>
+      anydbMailNtValidate(
+        'hostname: mx1.example.test\nsrs_secret: ' + SAMPLE_SECRET + '\n'
+      )
+    ).toThrow('missing non-zero bucket_resource_id')
     expect(() => anydbMailNtValidate('bucket_resource_id: 0\n')).toThrow()
     expect(() => anydbMailNtValidate('bucket_resource_id: \n')).toThrow()
     expect(() =>
@@ -590,18 +611,19 @@ describe('ops/tool/mail/config.js CLI', () => {
       )
       expect(mailNtText).toContain('srs_secret: ' + persistedSecret)
 
-      // Zero bucket_resource_id rejected on CLI write.
-      const zeroBucketRes = runCli([
-        '--secret-dir',
-        secretDir,
-        '--hostname',
-        'mx1.example.test',
-        '--bucket-resource-id',
-        '0',
-        '--dry-run'
-      ])
-      expect(zeroBucketRes.exitCode).not.toBe(0)
-      expect(zeroBucketRes.stderr).toContain('bucket_resource_id')
+      // Missing or zero bucket_resource_id rejected on CLI write.
+      for (const extraArgs of [[], ['--bucket-resource-id', '0']]) {
+        const badBucketRes = runCli([
+          '--secret-dir',
+          secretDir,
+          '--hostname',
+          'mx1.example.test',
+          ...extraArgs,
+          '--dry-run'
+        ])
+        expect(badBucketRes.exitCode).not.toBe(0)
+        expect(badBucketRes.stderr).toContain('bucket_resource_id')
+      }
 
       // Re-run reuses persisted secret
       const second = runCli([
@@ -609,6 +631,8 @@ describe('ops/tool/mail/config.js CLI', () => {
         secretDir,
         '--hostname',
         'mx1.example.test',
+        '--bucket-resource-id',
+        '7',
         '--out',
         outPath
       ])
@@ -634,6 +658,8 @@ describe('ops/tool/mail/config.js CLI', () => {
         secretDir,
         '--hostname',
         'mx1.example.test',
+        '--bucket-resource-id',
+        '7',
         '--out',
         symOut
       ])
@@ -650,6 +676,8 @@ describe('ops/tool/mail/config.js CLI', () => {
         secretDir,
         '--hostname',
         'mx1.example.test',
+        '--bucket-resource-id',
+        '7',
         '--out',
         join(symOutDir, 'mail.nt')
       ])
@@ -660,6 +688,17 @@ describe('ops/tool/mail/config.js CLI', () => {
       const symCheckRes = runCli(['--check', symOut])
       expect(symCheckRes.exitCode).not.toBe(0)
       expect(symCheckRes.stderr).toContain('symlink')
+
+      // --check rejects missing bucket_resource_id
+      const missingBucketNt = join(root, 'missing-bucket.nt')
+      await writeFile(
+        missingBucketNt,
+        'hostname: mx1.example.test\nsrs_secret: ' + SAMPLE_SECRET + '\n',
+        { mode: 0o640 }
+      )
+      const checkMissingBucket = runCli(['--check', missingBucketNt])
+      expect(checkMissingBucket.exitCode).not.toBe(0)
+      expect(checkMissingBucket.stderr).toContain('bucket_resource_id')
 
       // --check rejects invalid mail.nt without leaking secret
       const badNt = join(root, 'bad.nt'),

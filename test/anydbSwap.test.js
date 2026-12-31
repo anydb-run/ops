@@ -49,7 +49,14 @@ const ROOT = join(import.meta.dirname, '..'),
     ]) {
       await copyFile(join(ROOT, 'nix/lib', file), join(lib, file))
     }
-    write(join(lib, 'ssh.js'), mock_ssh)
+    // Freeze bash's wall-clock SECONDS so only the mocked sleep() advances virtual time.
+    if (!mock_ssh.includes('up_at=0')) {
+      throw Error('Unexpected anydbSwapMock fixture: missing up_at=0')
+    }
+    write(
+      join(lib, 'ssh.js'),
+      mock_ssh.replace('up_at=0', 'unset SECONDS; SECONDS=0; up_at=0')
+    )
     write(
       join(lib, 'gen.js'),
       `export const VPS_SOFT = 0, vpsConfMapLoad = async () =>

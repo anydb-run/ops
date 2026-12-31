@@ -13,7 +13,6 @@
         "@alicloud/openapi-client": "^0.4.15",
         "@huaweicloud/huaweicloud-sdk-core": "^3.1.227",
         "@huaweicloud/huaweicloud-sdk-dns": "^3.1.227",
-        "@webc.site/s3": "link:../site/webc/pkg/s3",
         "aws4fetch": "1.0.20",
         "conf": "link:./conf",
         "lib": "link:./lib",
@@ -213,8 +212,6 @@
     "@types/node": ["@types/node@12.20.55", "", {}, "sha512-J8xLz7q2OFulZ2cyGTLE1TbbZcjpno7FaN6zdJNrgAdrJ+DZzh/uFR6YrTb4C+nXakvud8Q4+rbhoIWlYQbUFQ=="],
 
     "@types/xml2js": ["@types/xml2js@0.4.14", "", { "dependencies": { "@types/node": "*" } }, "sha512-4YnrRemBShWRO2QjvUin8ESA41rH+9nQGLUGZV/1IDhi3SL9OhdpNC/MrulTWuptXKwhx/aDxE7toV0f/ypIXQ=="],
-
-    "@webc.site/s3": ["@webc.site/s3@link:../site/webc/pkg/s3", {}],
 
     "_": ["_@link:./cf/_", {}],
 

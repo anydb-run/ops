@@ -2,7 +2,7 @@
 
 AnyDB 的站点、网络和服务器运维工具。
 
-安装 [Bun](https://bun.sh/)，确认有私有配置仓库的 SSH 访问权限。先将 [WebC](https://atomgit.com/anydb/webc) 克隆到 `../site/webc` 并在该目录运行 `bun i`，提供本地依赖 `@webc.site/s3`。回到本仓库根目录运行 `./init.js`，同步 `conf/` 并安装依赖。凭据和主机清单只放在 `conf/`。
+安装 [Bun](https://bun.sh/)，确认有私有配置仓库的 SSH 访问权限。在本仓库根目录运行 `./init.js`，同步 `conf/` 并安装依赖。凭据和主机清单只放在 `conf/`。
 
 ## 工具
 

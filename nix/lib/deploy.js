@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { HOST_IPV4, HOST_IPV6, HOST_NAME, HOST_PORT } from 'lib/host/flat.js'
 import $ from 'lib/zx.js'
 import { srvSwitchCheck } from './anydbSrvConfig.js'
+import { mailPlanLoad, mailPlanValidate } from './anydbMailFiles.js'
 import { sysBuild } from './build.js'
 import { hostMeshIp } from './host.js'
 import { keyEnsure, sshBash, sshHostBracket, sshOptLi } from './ssh.js'
@@ -69,6 +70,7 @@ export const OPT_SYNC_ONLY = 1,
   OPT_UPGRADE_TOOLS = 2,
   OPT_PREBUILT = 3,
   OPT_MESH = 4,
+  OPT_MAIL_PLAN = 5,
   hostDeployOrder = (host_li, plan) => {
     const isSrvHost = (host) => {
         const entry = plan?.get(host[HOST_NAME])
@@ -90,13 +92,25 @@ export const OPT_SYNC_ONLY = 1,
       upgrade_tools = optRead(opt_li, OPT_UPGRADE_TOOLS, false),
       prebuilt = optRead(opt_li, OPT_PREBUILT, null),
       use_mesh = optRead(opt_li, OPT_MESH, false),
+      mail_plan_opt = optRead(opt_li, OPT_MAIL_PLAN, undefined),
       local_name = hostname(),
       planFn = deps.anydbPlan ?? anydbPlan,
+      mailPlanLoader = deps.mailPlanLoad ?? mailPlanLoad,
       syncFn = deps.diskSync ?? diskSync,
       switchFn = deps.hostSwitch ?? hostSwitch,
       toolFn = deps.hostToolEnsure ?? hostToolEnsure,
       buildFn = deps.sysBuild ?? sysBuild,
-      plan = await planFn(host_li.map((host) => host[HOST_NAME])),
+      mail_plan =
+        mail_plan_opt === undefined
+          ? undefined
+          : typeof mail_plan_opt === 'string'
+            ? await mailPlanLoader(mail_plan_opt)
+            : mailPlanValidate(mail_plan_opt),
+      plan_names = host_li.map((host) => host[HOST_NAME]),
+      plan =
+        mail_plan !== undefined
+          ? await planFn(plan_names, { mailPlan: mail_plan })
+          : await planFn(plan_names),
       ordered_li = hostDeployOrder(host_li, plan),
       prebuilt_map = prebuilt
         ? new Map(host_li.map((host, i) => [host[HOST_NAME], prebuilt[i]]))

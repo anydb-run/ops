@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { keyRead, keySave } from '../npm/site/key.js'
-import signed from '@webc.site/s3/page.js'
+import signed from 'lib/s3/page.js'
 
 test('invalid upload credentials stop before signing or writing a key file', async () => {
   const bad_li = ['not a pair', [], [1, 2], ['abc', ' '], ['abc', 'def', 'ghi']]

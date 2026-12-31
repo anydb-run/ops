@@ -2,7 +2,7 @@
 
 ## 连接站点
 
-[WebC 发布包](https://atomgit.com/anydb/webc/tree/main/pkg/s3) 负责清单、签名、差异上传、快照和进度。ops 通过 `link:../site/webc/pkg/s3` 复用该包，管理 B2 桶、账号、数据库和缓存队列。先在 `../site/webc` 运行 `bun i`，再安装本仓库依赖。
+内置发布模块 [lib/s3](../lib/s3/) 负责清单、签名、差异上传、快照和进度，与 B2 桶、账号、数据库和缓存队列管理一起打包在本仓库内，无需再从外部链接安装。
 
 在 `conf/s3dist/site.js` 登记 `[主站域名, 资源域名]`。按[站点配置](../tool/site/README.md)准备两个域名的线路和桶。站点根目录的 `.gitignore` 要包含 `/.webc-dist.js`。在 ops 根目录执行以下命令。
 

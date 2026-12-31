@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { BinSet } from '@3-/binset'
-import { listObjects, requestNew } from '@webc.site/s3/origin.js'
-import { keyHash, snapEncode, snapKeysInto } from '@webc.site/s3/snap.js'
+import { listObjects, requestNew } from 'lib/s3/origin.js'
+import { keyHash, snapEncode, snapKeysInto } from 'lib/s3/snap.js'
 import run from '../soft/gc/run.js'
 
 test('GC merges multi-site snapshots, paginates ListObjectsV2, protects .dist/ and respects 30-day cutoff', async () => {

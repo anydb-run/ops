@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { pgOne, pgQ } from 'lib/db/pg.js'
 import { EDGE_CF_SAAS } from 'conf/site/_.js'
-import transfer from '@webc.site/s3/transfer.js'
-import manifest from '@webc.site/s3/manifest.js'
-import { BUILD, DB } from '@webc.site/s3/report.js'
+import transfer from 'lib/s3/transfer.js'
+import manifest from 'lib/s3/manifest.js'
+import { BUILD, DB } from 'lib/s3/report.js'
 
 const OPEN =
     'select site_id,initial,pending_paths,recover,pending_reads from dist_open($1,$2)',

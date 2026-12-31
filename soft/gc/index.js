@@ -4,9 +4,9 @@ import { BinSet } from '@3-/binset'
 import config from 'conf/s3dist/site.js'
 import load from '../../tool/lib/site/load.js'
 import { bucketAccess } from '../../npm/site/key.js'
-import { listObjects, requestNew } from '@webc.site/s3/origin.js'
-import signed from '@webc.site/s3/page.js'
-import { snapKey, snapKeysInto } from '@webc.site/s3/snap.js'
+import { listObjects, requestNew } from 'lib/s3/origin.js'
+import signed from 'lib/s3/page.js'
+import { snapKey, snapKeysInto } from 'lib/s3/snap.js'
 import run from './run.js'
 
 const {

@@ -1,12 +1,14 @@
 import CONF_ET from 'conf/net/easytier.js'
 import { HOST_IPV4, HOST_IPV6, HOST_NAME } from 'lib/host/flat.js'
 import { isIPv4, isIPv6 } from 'node:net'
+import { posix } from 'node:path'
 import {
   CFG_CIDR_PREFIX,
   ET_IP,
   etMeshCidr,
   etNodeLi
 } from 'lib/net/easytier.js'
+import { hasControlChars } from './anydbMail.js'
 
 // Production defaults sized for 1,000+ node clusters rather than 3-node dev.
 export const ANYDB_PROD_EC_K = 12,
@@ -15,6 +17,8 @@ export const ANYDB_PROD_EC_K = 12,
   ANYDB_DEFAULT_WITNESS_CNT = 5,
   ANYDB_DEFAULT_SEED_MAX = 8,
   ANYDB_MAX_NODE_ENDPOINTS = 8,
+  ANYDB_DEFAULT_MAIL_ADMIN_PORT = 9101,
+  ANYDB_DEFAULT_MAIL_ADMIN_UDS = '/run/anydb/mail-admin.sock',
   ANYDB_IP_MODE_V4 = 'ipv4',
   ANYDB_IP_MODE_V6 = 'ipv6',
   ANYDB_IP_MODE_DUAL = 'dual',
@@ -24,6 +28,15 @@ export const ANYDB_PROD_EC_K = 12,
 
 // Nix exposes one unnumbered volume or raw0 through raw15 (nix/mod/io.nix).
 const MAX_RAW_LV_CNT = 16,
+  U32_MAX = 0xffffffff,
+  ANYDB_DEFAULT_SRV_ADMIN_PORT = 9100,
+  ANYDB_DEFAULT_SRV_ADMIN_UDS = '/run/anydb/admin.sock',
+  ANYDB_DEFAULT_S3_PORT = 9010,
+  ANYDB_MAIL_NODE_ID_OFFSET = 100000,
+  ANYDB_MAIL_HOST_NODE_ID_OFFSET = 200000,
+  ANYDB_MAIL_HASH_ID_MIN = 0x10000000,
+  ANYDB_MAIL_PEER_PORT_OFFSET = 20,
+  UINT_ONLY_RE = /^\d+$/,
   PLANE_ORDER = ['control', 'data', 'bulk'],
   PLANE_SET = new Set(PLANE_ORDER),
   NET_CLASS_SET = new Set(['private', 'public']),
@@ -331,6 +344,162 @@ const MAX_RAW_LV_CNT = 16,
       '  peer_cert: ' + cert,
       '  peer_key: ' + key
     ]
+  },
+  assertPositiveU32NodeId = (raw, label = 'mail node_id') => {
+    let val
+    if (typeof raw === 'number') {
+      if (!Number.isSafeInteger(raw) || raw < 1 || raw > U32_MAX) {
+        throw new Error('Invalid ' + label + ': expected positive u32 integer')
+      }
+      val = raw
+    } else if (typeof raw === 'string') {
+      if (!UINT_ONLY_RE.test(raw)) {
+        throw new Error(
+          'Invalid ' + label + ': expected positive u32 decimal integer'
+        )
+      }
+      val = Number(raw)
+      if (!Number.isSafeInteger(val) || val < 1 || val > U32_MAX) {
+        throw new Error('Invalid ' + label + ': expected positive u32 integer')
+      }
+    } else {
+      throw new Error('Invalid ' + label + ': expected positive u32 integer')
+    }
+    if ((val & 0xff) === 0) {
+      throw new Error(
+        'Invalid ' +
+          label +
+          ': node-id ' +
+          val +
+          ' must leave a non-zero 255 pid projection (low 8 bits non-zero)'
+      )
+    }
+    return val
+  },
+  indexedMailNodeId = (offset, idx) => {
+    const base = offset + 1,
+      first_mult = Math.ceil(base / 256) * 256,
+      head_cnt = first_mult - base
+    if (idx < head_cnt) return base + idx
+    const rem = idx - head_cnt
+    return first_mult + Math.floor(rem / 255) * 256 + 1 + (rem % 255)
+  },
+  fnv1a32 = (text) => {
+    let hash = 0x811c9dc5
+    for (let i = 0; i < text.length; ++i) {
+      hash ^= text.charCodeAt(i)
+      hash = Math.imul(hash, 0x01000193)
+    }
+    return hash >>> 0
+  },
+  mailNodeIdResolve = (host, srv_host_li = [], opts = {}) => {
+    if (opts.node_id !== undefined && opts.node_id !== null) {
+      return assertPositiveU32NodeId(opts.node_id, 'mail node_id')
+    }
+    if (opts.host_index !== undefined && opts.host_index !== null) {
+      if (!Number.isSafeInteger(opts.host_index) || opts.host_index < 0) {
+        throw new Error('Invalid mail host_index')
+      }
+      const id = indexedMailNodeId(ANYDB_MAIL_NODE_ID_OFFSET, opts.host_index)
+      if (id > U32_MAX) {
+        throw new Error('Invalid mail host_index')
+      }
+      return assertPositiveU32NodeId(id, 'mail node_id')
+    }
+    const name = host[HOST_NAME],
+      srv_idx = srv_host_li.findIndex((h) => h[HOST_NAME] === name)
+    if (srv_idx >= 0) {
+      const id = indexedMailNodeId(ANYDB_MAIL_NODE_ID_OFFSET, srv_idx)
+      if (id >= ANYDB_MAIL_HOST_NODE_ID_OFFSET) {
+        throw new Error('Too many server hosts for mail node_id range')
+      }
+      return assertPositiveU32NodeId(id, 'mail node_id')
+    }
+    if (Array.isArray(opts.host_li)) {
+      const host_idx = opts.host_li.findIndex((h) => h[HOST_NAME] === name)
+      if (host_idx >= 0) {
+        const id = indexedMailNodeId(ANYDB_MAIL_HOST_NODE_ID_OFFSET, host_idx)
+        if (id >= ANYDB_MAIL_HASH_ID_MIN) {
+          throw new Error('Too many hosts for mail node_id range')
+        }
+        return assertPositiveU32NodeId(id, 'mail node_id')
+      }
+    }
+    const span = U32_MAX - ANYDB_MAIL_HASH_ID_MIN + 1
+    let id = ANYDB_MAIL_HASH_ID_MIN + (fnv1a32(name) % span)
+    if ((id & 0xff) === 0) {
+      id = (id | 1) >>> 0
+    }
+    return assertPositiveU32NodeId(id, 'mail node_id')
+  },
+  listenAddrPort = (addr, label) => {
+    const clean = assertListenAddr(addr, label),
+      colon = clean.lastIndexOf(':')
+    return Number(clean.slice(colon + 1))
+  },
+  assertAbsPath = (raw, label) => {
+    if (
+      typeof raw !== 'string' ||
+      !raw.startsWith('/') ||
+      /\s/.test(raw) ||
+      hasControlChars(raw)
+    ) {
+      throw new Error('Invalid ' + label + ': must be an absolute path')
+    }
+    return raw
+  },
+  mailPeerReservedPorts = (net_cfg, admin_port, colocated) => {
+    const reserved = new Set([admin_port])
+    if (!colocated) return reserved
+    reserved.add(ANYDB_DEFAULT_SRV_ADMIN_PORT)
+    reserved.add(ANYDB_DEFAULT_S3_PORT)
+    if (Number.isInteger(net_cfg?.rpc_port)) {
+      reserved.add(net_cfg.rpc_port)
+      reserved.add(net_cfg.rpc_port + 1)
+      reserved.add(net_cfg.rpc_port + 2)
+    }
+    if (Number.isInteger(net_cfg?.compact_port)) {
+      reserved.add(net_cfg.compact_port)
+    }
+    return reserved
+  },
+  hasPeerBlockConflict = (port, reserved) =>
+    reserved.has(port) || reserved.has(port + 1) || reserved.has(port + 2),
+  pickMailPeerPort = (net_cfg, reserved, explicit_port) => {
+    if (explicit_port !== undefined && explicit_port !== null) {
+      if (
+        !Number.isInteger(explicit_port) ||
+        explicit_port < 1 ||
+        explicit_port > 65533
+      ) {
+        throw new Error('Invalid mail_peer_port: expected 1..65533')
+      }
+      if (hasPeerBlockConflict(explicit_port, reserved)) {
+        throw new Error(
+          'mail_peer_port ' +
+            explicit_port +
+            ' conflicts with co-located listener ports'
+        )
+      }
+      return explicit_port
+    }
+    const preferred = Number.isInteger(net_cfg?.rpc_port)
+      ? net_cfg.rpc_port + ANYDB_MAIL_PEER_PORT_OFFSET
+      : 9020
+    if (
+      preferred >= 1 &&
+      preferred <= 65533 &&
+      !hasPeerBlockConflict(preferred, reserved)
+    ) {
+      return preferred
+    }
+    for (let cand = Math.max(1024, preferred + 3); cand <= 65533; ++cand) {
+      if (!hasPeerBlockConflict(cand, reserved)) return cand
+    }
+    for (let cand = 1024; cand < preferred && cand <= 65533; ++cand) {
+      if (!hasPeerBlockConflict(cand, reserved)) return cand
+    }
+    throw new Error('No free peer_listen port available for mail node.nt')
   }
 
 export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
@@ -538,6 +707,159 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
         ...obj_peer_lines
       ].join('\n') + '\n'
     )
+  },
+  anydbMailNodeNtBuild = (host, srv_host_li = [], net_cfg = {}, opts = {}) => {
+    if (!host?.[HOST_NAME]) {
+      throw new Error('Missing AnyDB mail host for node.nt')
+    }
+    const ip_mode = anydbIpModeResolve(net_cfg),
+      colocated =
+        opts.colocated !== undefined
+          ? Boolean(opts.colocated)
+          : srv_host_li.some((h) => h[HOST_NAME] === host[HOST_NAME]),
+      node_id = mailNodeIdResolve(host, srv_host_li, opts),
+      admin_uds = posix.normalize(
+        assertAbsPath(
+          opts.admin_uds ??
+            net_cfg?.mail_admin_uds ??
+            ANYDB_DEFAULT_MAIL_ADMIN_UDS,
+          'mail admin_uds'
+        )
+      )
+    if (
+      colocated &&
+      admin_uds === posix.normalize(ANYDB_DEFAULT_SRV_ADMIN_UDS)
+    ) {
+      throw new Error(
+        'mail admin_uds conflicts with co-located anydbd admin_uds'
+      )
+    }
+    const default_admin_port =
+        opts.mail_admin_port ??
+        net_cfg?.mail_admin_port ??
+        ANYDB_DEFAULT_MAIL_ADMIN_PORT,
+      admin_listen = assertListenAddr(
+        opts.admin_listen ??
+          formatHostPort(
+            ip_mode === ANYDB_IP_MODE_V6 ? '::1' : '127.0.0.1',
+            default_admin_port
+          ),
+        'mail admin_listen'
+      ),
+      admin_port = listenAddrPort(admin_listen, 'mail admin_listen'),
+      reserved = mailPeerReservedPorts(net_cfg, admin_port, colocated)
+    if (colocated) {
+      const srv_reserved = mailPeerReservedPorts(net_cfg, -1, true)
+      if (srv_reserved.has(admin_port)) {
+        throw new Error(
+          'mail admin_listen port ' +
+            admin_port +
+            ' conflicts with co-located listener ports'
+        )
+      }
+    }
+    let peer_listen, mail_peer_port
+    if (opts.peer_listen !== undefined && opts.peer_listen !== null) {
+      peer_listen = assertListenAddr(opts.peer_listen, 'mail peer_listen')
+      mail_peer_port = listenAddrPort(peer_listen, 'mail peer_listen')
+      if (mail_peer_port > 65533) {
+        throw new Error('mail peer_listen port must be between 1 and 65533')
+      }
+      if (hasPeerBlockConflict(mail_peer_port, reserved)) {
+        throw new Error(
+          'mail peer_listen port ' +
+            mail_peer_port +
+            ' conflicts with co-located listener ports'
+        )
+      }
+    } else {
+      const self_ch_li = hostChannelLi(host, net_cfg, opts),
+        primary_ip = self_ch_li[0].ip
+      mail_peer_port = pickMailPeerPort(
+        net_cfg,
+        reserved,
+        opts.mail_peer_port ?? net_cfg?.mail_peer_port
+      )
+      peer_listen = formatHostPort(primary_ip, mail_peer_port)
+    }
+    const worker_core_cnt =
+      opts.worker_core_cnt === undefined ? 4 : opts.worker_core_cnt
+    if (!Number.isInteger(worker_core_cnt) || worker_core_cnt < 1) {
+      throw new Error('Invalid mail worker_core_cnt: expected positive integer')
+    }
+    const extra_lines = [],
+      multi_channel =
+        opts.multi_channel === true || net_cfg?.multi_channel === true
+    if (multi_channel) {
+      const self_ch_li = hostChannelLi(host, net_cfg, opts),
+        listen_li = Array.from(
+          new Set(self_ch_li.map((ch) => formatHostPort(ch.ip, mail_peer_port)))
+        ),
+        ep_li = anydbEndpointLiBuild(host, net_cfg, mail_peer_port, opts)
+      extra_lines.push(
+        'peer_listen_li:',
+        ...listen_li.map((addr) => '  - ' + addr),
+        'advertise_endpoint_li:',
+        ...endpointNtLines(ep_li, '  ')
+      )
+    }
+    const tls_lines = peerMtlsSectionLines(
+        [host, ...srv_host_li],
+        net_cfg,
+        opts
+      ),
+      lines = [
+        'node_id: ' + node_id,
+        'data_dir: /var/lib/anydb/mail',
+        'admin_uds: ' + admin_uds,
+        'admin_listen: ' + admin_listen,
+        'peer_listen: ' + peer_listen,
+        ...extra_lines,
+        ...tls_lines,
+        'worker_core_cnt: ' + worker_core_cnt
+      ]
+    if (srv_host_li.length > 0) {
+      if (
+        !Number.isInteger(net_cfg?.rpc_port) ||
+        net_cfg.rpc_port < 1 ||
+        net_cfg.rpc_port > 65533
+      ) {
+        throw new Error('Invalid rpc_port for mail node.nt')
+      }
+      const seed_li = anydbSeedHostLi(srv_host_li, ANYDB_DEFAULT_SEED_MAX),
+        rpc_base = net_cfg.rpc_port,
+        obj_port = rpc_base + 1,
+        kv_peer_lines = [],
+        obj_peer_lines = []
+      for (const srv of seed_li) {
+        const srv_opts = peerOptsFor(srv, host, opts)
+        for (const addr of hostPlaneAddrLi(
+          srv,
+          net_cfg,
+          rpc_base,
+          'data',
+          srv_opts
+        )) {
+          kv_peer_lines.push('  - ' + addr)
+        }
+        for (const addr of hostPlaneAddrLi(
+          srv,
+          net_cfg,
+          obj_port,
+          'bulk',
+          srv_opts
+        )) {
+          obj_peer_lines.push('  - ' + addr)
+        }
+      }
+      lines.push(
+        'kv_peer_li:',
+        ...kv_peer_lines,
+        'obj_peer_li:',
+        ...obj_peer_lines
+      )
+    }
+    return lines.join('\n') + '\n'
   },
   anydbCompactNtBuild = (host, srv_host_li, _net_cfg) => {
     if (!host?.[HOST_NAME] || !srv_host_li.length) {

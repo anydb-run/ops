@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
-import { digest } from '@webc.site/s3'
+import { digest } from 'lib/s3/index.js'
 import readback from '../soft/purge/readback.js'
 
 const HOST = 'site.test',

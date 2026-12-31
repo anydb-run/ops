@@ -1,5 +1,5 @@
 import mapLimit from 'lib/async/mapLimit.js'
-import { SNAP_PREFIX, keyHash } from '@webc.site/s3/snap.js'
+import { SNAP_PREFIX, keyHash } from 'lib/s3/snap.js'
 
 const BATCH = 64,
   PARALLEL = 16,

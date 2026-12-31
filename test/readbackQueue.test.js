@@ -1,6 +1,6 @@
 import { beforeAll, afterAll, expect, spyOn, test } from 'bun:test'
 import { PGlite } from '@electric-sql/pglite'
-import { digest } from '@webc.site/s3'
+import { digest } from 'lib/s3/index.js'
 import { plan, readStep, step } from '../soft/purge/queue.js'
 import { readbackRun } from '../soft/purge/run.js'
 import failure, { submitReason } from '../soft/purge/failure.js'

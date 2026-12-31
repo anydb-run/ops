@@ -10,9 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: git clone --depth 1 https://atomgit.com/anydb/webc.git ../site/webc
-      - run: bun install --ignore-scripts --frozen-lockfile
-        working-directory: ../site/webc
       - run: bun install --frozen-lockfile
       - run: bun fmt --no-script --check
       - run: bun run lint

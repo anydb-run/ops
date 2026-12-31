@@ -14,10 +14,17 @@ import {
   anydbClusterNeedsMtls,
   anydbCompactNtBuild,
   anydbEcProfileResolve,
+  anydbMailNodeNtBuild,
   anydbNodeNtBuild,
   anydbPeersEnvBuild,
   anydbSrvNtBuild
 } from './anydb.js'
+import { anydbMailNtValidate } from './anydbMail.js'
+import {
+  anydbDkimNtValidate,
+  anydbMailIpNtValidate,
+  assertMailNodeNtU32
+} from './anydbMailFiles.js'
 import { anydbPkiEnsureCluster } from './anydbPki.js'
 import { srvLauncherCheck, syncSrvConfig } from './anydbSrvConfig.js'
 import { VPS_DISK_LAYOUT, VPS_SOFT, vpsConfMapLoad } from './gen.js'
@@ -28,6 +35,8 @@ import { DIR_CONF_DISK, DIR_DISK, SSH_KEY, SSH_PUB } from './path.js'
 import { keyEnsure, scpPut, sshBash, sshHostBracket, sshOptLi } from './ssh.js'
 
 const shellQuote = (val) => "'" + val.replaceAll("'", "'\\''") + "'",
+  assertMailNodeNt = (content, name = '') =>
+    assertMailNodeNtU32(content, name, 'mail node.nt'),
   remoteFileSync = async (
     ip,
     port,
@@ -248,13 +257,14 @@ export const SYNC_MISE_CHANGED = 0,
       const unit_li = []
       if (tls.isSrv) unit_li.push('anydbd.service')
       if (tls.isCompact) unit_li.push('anydb-compactd.service')
+      if (tls.isMail) unit_li.push('anydb-mail.service')
       await restartUnits(unit_li)
     }
     return synced_li
   },
   anydbConfSync = async (ip, port, plan, deps = {}) => {
     if (!plan) return []
-    const [peers, node, compact, entries, tls] = plan,
+    const [peers, node, compact, entries, tls, mail] = plan,
       fileSync = deps.fileSync ?? remoteFileSync,
       srvSync =
         deps.srvSync ??
@@ -262,10 +272,23 @@ export const SYNC_MISE_CHANGED = 0,
       restartUnits =
         deps.restartUnits ??
         ((unit_li) => defaultRestartUnits(ip, port, unit_li)),
-      synced_li = [],
-      tls_changed = tls
-        ? await anydbTlsSync(ip, port, tls, { ...deps, autoRestart: false })
-        : []
+      preMvSh = (tmp) =>
+        'if getent group anydb >/dev/null 2>&1; then chown root:anydb ' +
+        tmp +
+        '; fi',
+      synced_li = []
+    let mail_enable_ndppd = false
+    if (mail) {
+      anydbMailNtValidate(mail.mailNt)
+      mail_enable_ndppd = anydbMailIpNtValidate(mail.ipNt).enableNdppd
+      anydbDkimNtValidate(mail.dkimNt)
+      if (!node && mail.nodeNt !== undefined && mail.nodeNt !== null) {
+        assertMailNodeNt(mail.nodeNt)
+      }
+    }
+    const tls_changed = tls
+      ? await anydbTlsSync(ip, port, tls, { ...deps, autoRestart: false })
+      : []
     synced_li.push(...tls_changed)
     if (
       await fileSync(
@@ -280,12 +303,9 @@ export const SYNC_MISE_CHANGED = 0,
     ) {
       synced_li.push('etc/anydb/peers.env')
     }
-    let compact_cfg_changed = false
+    let compact_cfg_changed = false,
+      mail_node_changed = false
     if (node) {
-      const preMvSh = (tmp) =>
-        'if getent group anydb >/dev/null 2>&1; then chown root:anydb ' +
-        tmp +
-        '; fi'
       for (const [name, content] of [
         ['node.nt', node],
         ['compact.nt', compact]
@@ -296,6 +316,28 @@ export const SYNC_MISE_CHANGED = 0,
         ) {
           synced_li.push('etc/anydb/' + name)
           compact_cfg_changed = true
+          if (name === 'node.nt') mail_node_changed = true
+        }
+      }
+    }
+    let mail_cfg_changed = false,
+      mail_ip_changed = false
+    if (mail) {
+      const mailDirSh =
+          'install -d -m 0750 /etc/anydb/mail && if getent group anydb >/dev/null 2>&1; then chown root:anydb /etc/anydb/mail; fi',
+        mail_spec_li = [
+          ['/etc/anydb/mail.nt', mail.mailNt, { preMvSh }],
+          ['/etc/anydb/mail/ip.nt', mail.ipNt, { dirSh: mailDirSh, preMvSh }],
+          ['/etc/anydb/dkim.nt', mail.dkimNt, { preMvSh }]
+        ]
+      if (!node && mail.nodeNt !== undefined && mail.nodeNt !== null) {
+        mail_spec_li.push(['/etc/anydb/node.nt', mail.nodeNt, { preMvSh }])
+      }
+      for (const [path, content, extra] of mail_spec_li) {
+        if (await fileSync(ip, port, path, content, '640', '', '', extra)) {
+          synced_li.push(path.replace(/^\//, ''))
+          mail_cfg_changed = true
+          if (path === '/etc/anydb/mail/ip.nt') mail_ip_changed = true
         }
       }
     }
@@ -308,6 +350,17 @@ export const SYNC_MISE_CHANGED = 0,
     }
     if ((tls?.isCompact && tls_changed.length > 0) || compact_cfg_changed) {
       restart_li.push('anydb-compactd.service')
+    }
+    if (mail_ip_changed) {
+      restart_li.push('anydb-ipv6-local-route.service')
+      if (mail_enable_ndppd) restart_li.push('anydb-ndppd.service')
+    }
+    if (
+      mail_cfg_changed ||
+      (mail_node_changed && (mail || tls?.isMail)) ||
+      (tls?.isMail && tls_changed.length > 0)
+    ) {
+      restart_li.push('anydb-mail.service')
     }
     if (restart_li.length) {
       await restartUnits(restart_li)
@@ -324,8 +377,19 @@ export const SYNC_MISE_CHANGED = 0,
         conf_map.get(host[HOST_NAME])?.[VPS_SOFT].includes(role),
       server = (host) => has(host, 'anydb/srv'),
       compactor = (host) => has(host, 'anydb/compact'),
+      mailer = (host) => has(host, 'anydb/mail'),
+      mail_plan = opts?.mailPlan,
+      mailCfgFor = (host_name) => {
+        if (!mail_plan) return null
+        if (mail_plan instanceof Map) return mail_plan.get(host_name) ?? null
+        return Object.prototype.hasOwnProperty.call(mail_plan, host_name)
+          ? (mail_plan[host_name] ?? null)
+          : null
+      },
+      mailActive = (host) =>
+        mailer(host) && mailCfgFor(host[HOST_NAME]) !== null,
       cluster_li = CONF_HOST_LI.filter(
-        (host) => server(host) || compactor(host)
+        (host) => server(host) || compactor(host) || mailActive(host)
       ),
       target_li = cluster_li.filter((host) => selected.has(host[HOST_NAME]))
     if (!target_li.length) return plan
@@ -352,6 +416,8 @@ export const SYNC_MISE_CHANGED = 0,
         raw_cnt = conf_map.get(name)[VPS_DISK_LAYOUT][LAYOUT_RAW_CNT],
         is_srv = server(host),
         compact = compactor(host) && srv_li.length > 0,
+        mail_cfg = mailActive(host) ? mailCfgFor(name) : null,
+        is_mail = mail_cfg !== null,
         host_cert = pki?.hosts.get(name),
         tls_bundle = host_cert
           ? {
@@ -359,18 +425,55 @@ export const SYNC_MISE_CHANGED = 0,
               certPem: host_cert.certPem,
               keyPem: host_cert.keyPem,
               isSrv: is_srv,
-              isCompact: compact
+              isCompact: compact,
+              ...(is_mail ? { isMail: true } : {})
             }
-          : null
-      plan.set(name, [
-        peers,
-        compact
+          : null,
+        node_nt = compact
           ? anydbNodeNtBuild(host, srv_li, ANYDB_NET, {
               peer_mtls: need_mtls,
               multi_channel: opts?.multi_channel,
               extra_ip_li: opts?.extra_ip_li
             })
-          : null,
+          : null
+      let mail_bundle = null
+      if (is_mail) {
+        if (compact) {
+          throw new Error(
+            'Cannot co-deploy anydb/compact and anydb/mail on host ' +
+              name +
+              ': /etc/anydb/node.nt node_id conflicts'
+          )
+        }
+        anydbMailNtValidate(mail_cfg.mailNt)
+        const ip_summary = anydbMailIpNtValidate(mail_cfg.ipNt)
+        anydbDkimNtValidate(mail_cfg.dkimNt)
+        const mail_node_nt =
+          mail_cfg.nodeNt !== undefined && mail_cfg.nodeNt !== null
+            ? mail_cfg.nodeNt
+            : anydbMailNodeNtBuild(host, srv_li, ANYDB_NET, {
+                node_id: mail_cfg.nodeId,
+                admin_listen: mail_cfg.adminListen,
+                admin_uds: mail_cfg.adminUds,
+                peer_listen: mail_cfg.peerListen,
+                host_li: cluster_li,
+                colocated: is_srv,
+                peer_mtls: need_mtls,
+                multi_channel: opts?.multi_channel,
+                extra_ip_li: opts?.extra_ip_li
+              })
+        assertMailNodeNt(mail_node_nt, name)
+        mail_bundle = {
+          mailNt: mail_cfg.mailNt,
+          ipNt: mail_cfg.ipNt,
+          dkimNt: mail_cfg.dkimNt,
+          nodeNt: mail_node_nt,
+          enableNdppd: ip_summary.enableNdppd
+        }
+      }
+      const entry = [
+        peers,
+        node_nt,
         compact ? anydbCompactNtBuild(host, srv_li, ANYDB_NET) : null,
         is_srv
           ? anydbSrvNtBuild(host, srv_li, ANYDB_NET, raw_cnt, {
@@ -382,7 +485,9 @@ export const SYNC_MISE_CHANGED = 0,
             })
           : null,
         tls_bundle
-      ])
+      ]
+      if (mail_bundle) entry.push(mail_bundle)
+      plan.set(name, entry)
     }
     return plan
   },

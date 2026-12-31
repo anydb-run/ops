@@ -21,7 +21,6 @@
     "@alicloud/openapi-client": "^0.4.15",
     "@huaweicloud/huaweicloud-sdk-core": "^3.1.227",
     "@huaweicloud/huaweicloud-sdk-dns": "^3.1.227",
-    "@webc.site/s3": "link:../site/webc/pkg/s3",
     "aws4fetch": "1.0.20",
     "conf": "link:./conf",
     "lib": "link:./lib",

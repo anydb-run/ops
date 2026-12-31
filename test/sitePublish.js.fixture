@@ -1,5 +1,5 @@
 import { expect, mock, spyOn } from 'bun:test'
-import dist from '@webc.site/s3/dist.js'
+import dist from 'lib/s3/dist.js'
 import { releaseHash } from './npm/site/send.js'
 
 const host = 'site.test',
