@@ -1,0 +1,93 @@
+// This module replaces SSH in an isolated copy of the CLI. Both mounts are synthetic.
+import { appendFile, copyFile, mkdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+const BASH = Bun.which('bash') ?? 'bash',
+  BASH_PATH = `${dirname(BASH)}:/usr/bin:/bin:/sbin`
+
+const service = String.raw`
+  up_at=0
+  flock() { [[ ! -e busy ]]; }
+  # Advance the virtual clock one second per call so retries finish instantly.
+  sleep() { SECONDS=$((SECONDS + 1)); }
+  mv() {
+    if [[ -e publish_fail && "$*" == *"anydbd.prev" ]]; then return 1; fi
+    command mv "$@"
+  }
+  curl() {
+    echo health >> calls
+    if [[ -e crash_probe ]]; then
+      echo 503
+      echo failed > state
+      rm -f proc/721/exe
+      return 0
+    fi
+    if [[ -e unhealthy ]] || (( SECONDS < up_at )); then
+      echo 503
+    else
+      echo 200
+    fi
+  }
+  systemctl() {
+    if [[ -e no_reload && $1 != show && $1 != is-active ]]; then
+      echo unexpected >> calls; return 95
+    fi
+    [[ "$*" == *" anydbd" ]] || return 92
+    case $1 in
+      show)
+        case $3 in
+          ActiveState) cat state ;;
+          MainPID) echo 721 ;;
+          *) return 93 ;;
+        esac ;;
+      is-active) [[ $(cat state) == active ]] ;;
+      start|restart)
+        echo "$1" >> calls
+        echo active > state
+        up_at=$((SECONDS + $(cat delay 2>/dev/null || echo 0)))
+        if [[ -f fail_once ]]; then rm fail_once; return 1; fi
+        if [[ -f stale_once ]]; then rm stale_once; return 0; fi
+        rm -f proc/721/exe
+        ln opt/bin/anydbd proc/721/exe
+        ;;
+      stop)
+        echo stop >> calls
+        echo inactive > state
+        rm -f proc/721/exe
+        ;;
+      *) return 94 ;;
+    esac
+  }
+`
+
+export const scpPut = async (src, host, dst) => {
+    const file = join(host, dst)
+    await copyFile(src, file)
+    if (Bun.env.SIMULATE === 'corrupt') await appendFile(file, 'corrupted')
+    if (Bun.env.SIMULATE === 'upload') throw Error('Simulated upload error')
+  },
+  sshBash = async (host, script) => {
+    if (!['first', 'second'].includes(host)) throw Error('Unexpected host')
+    await mkdir(host, { recursive: true })
+    const stop = new Map([
+        ['truncated', '\nif (( activate )); then\n  # ExecReload'],
+        ['truncated_early', '\nchanged=1'],
+        ['truncated_commit', '\n  changed=0']
+      ]).get(Bun.env.SIMULATE),
+      input = stop ? script.split(stop)[0] : script,
+      isolated = input
+        .replaceAll('/opt/bin', './opt/bin')
+        .replaceAll('/proc/', './proc/'),
+      result = Bun.spawnSync([BASH, '-s'], {
+        stdin: Buffer.from(service + '\n' + isolated),
+        cwd: host,
+        env: { PATH: BASH_PATH }
+      })
+    if (result.exitCode !== 0)
+      throw Error('Remote script failed: ' + result.stderr)
+    const stdout = result.stdout.toString()
+    if (Bun.env.SIMULATE === 'lost_receipt') return { stdout: '' }
+    if (Bun.env.SIMULATE === 'wrong_receipt')
+      return { stdout: 'anydb-swap-ok other\n' }
+    return { stdout }
+  }

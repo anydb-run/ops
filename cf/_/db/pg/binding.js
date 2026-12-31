@@ -1,0 +1,2 @@
+export const DEFAULT_HD_BINDING = 'HYPERDRIVE',
+  OPS_BINDING = 'OPS'

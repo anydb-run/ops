@@ -1,0 +1,80 @@
+import { expect, mock, spyOn } from 'bun:test'
+import dist from '@webc.site/s3/dist.js'
+import { releaseHash } from './npm/site/send.js'
+
+const host = 'site.test',
+  cdn = 'cdn.test',
+  url = 'https://' + host,
+  endpoint_li = ['asset-bucket', 'page-bucket'],
+  event_li = [],
+  build = async (prefix) => {
+    expect(prefix).toBe('https://' + cdn + '/')
+    return [
+      new Map([['js', [Buffer.from('js'), 'text/javascript']]]),
+      new Map([['index.html', [Buffer.from('page'), 'text/html']]]),
+      []
+    ]
+  }
+
+mock.module('conf/s3dist/site.js', () => ({ default: [[host, cdn]] }))
+mock.module('./npm/site/storage.js', () => ({
+  default: async () => {
+    event_li.push('storage')
+    return [endpoint_li, []]
+  }
+}))
+mock.module('conf/cloud/tidb/pg/s3dist.js', () => ({
+  default: { ssh: 'ssh.test', host: 'db.test' }
+}))
+mock.module('lib/db/pgTunnel.js', () => ({
+  default: async () => [1, () => event_li.push('tunnel closed')]
+}))
+spyOn(Bun, 'SQL').mockImplementation(() => ({
+  connect: async () => {
+    await Bun.sleep(10)
+    event_li.push('connected')
+  },
+  unsafe: (sql, args) => ({
+    values: async () => {
+      event_li.push(args)
+      return []
+    }
+  }),
+  close: async () => {
+    await Bun.sleep(1)
+    event_li.push('db closed')
+  }
+}))
+
+const { default: managed } = await import('./npm/site/index.js'),
+  config = managed(host),
+  run = (compile) => config.publish(host, cdn, compile.bind(null, 'https://' + cdn + '/')),
+  log = mock()
+console.log = log
+await dist('.', () => [url, build, 'https://' + cdn + '/'], ['--dry-run'])
+expect(() => managed('absent.test')).toThrow()
+await expect(config.publish('absent.test', cdn, build)).rejects.toThrow()
+expect(event_li).toEqual([])
+const hash = log.mock.calls[0].at(-1)
+await run(build)
+expect(event_li).toEqual([
+  'storage',
+  'connected',
+  [host, releaseHash(endpoint_li, hash)],
+  'db closed',
+  'tunnel closed'
+])
+
+event_li.length = 0
+const fail = async () => {
+  throw Error('compile failed')
+}
+await expect(run(fail)).rejects.toThrow('compile failed')
+expect(event_li).toEqual(['storage', 'connected', 'db closed', 'tunnel closed'])
+
+event_li.length = 0
+Bun.SQL.mockImplementationOnce(() => {
+  throw Error('db setup failed')
+})
+await expect(run(build)).rejects.toThrow('db setup failed')
+expect(event_li).toEqual(['storage', 'tunnel closed'])
