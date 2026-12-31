@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { SOFT_ANYDB_MAIL, softNameLi } from '../lib/nix/SOFT.js'
 import {
   binDeploy,
@@ -94,11 +97,227 @@ describe('soft binary hot-swap deployment helpers', () => {
           ipv4: '198.51.100.1',
           port: 22,
           system: 'x86_64-linux'
+        },
+        {
+          name: 'srv-v6',
+          ipv4: '',
+          ipv6: '2001:db8::5',
+          port: 2222,
+          system: 'x86_64-linux'
         }
       ]
     })
     expect(srv_plan[0].ip).toBe('198.51.100.1')
+    expect(srv_plan[1].ip).toBe('2001:db8::5')
     expect(srv_plan[0].mode).toBe('remote-build')
     expect(srv_plan[0].build_cmd).toContain('--release')
+
+    const ws_plan = deployPlanBuild({
+      srv: 'anydb/srv',
+      host_li: [
+        {
+          name: 'srv-ws-v4',
+          ipv4: '   ',
+          ipv6: ' 2001:db8::6 ',
+          port: 22,
+          system: 'x86_64-linux'
+        }
+      ]
+    })
+    expect(ws_plan[0].ip).toBe('2001:db8::6')
+
+    for (const bad_host of [
+      {
+        name: 'empty-host',
+        ipv4: '',
+        ipv6: '',
+        port: 22,
+        system: 'x86_64-linux'
+      },
+      {
+        name: 'blank-host',
+        ipv4: '   ',
+        ipv6: '\t\n',
+        port: 22,
+        system: 'x86_64-linux'
+      },
+      {
+        name: 'missing-host',
+        port: 22,
+        system: 'x86_64-linux'
+      }
+    ]) {
+      expect(() =>
+        deployPlanBuild({
+          srv: 'anydb/compact',
+          local_bin: '/tmp/anydb-compactd',
+          host_li: [bad_host]
+        })
+      ).toThrow('Missing deploy IP for host: ' + bad_host.name)
+    }
+  })
+
+  test('binDeploy brackets IPv6 for rsync upload and unbrackets for ssh reload/build', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'soft-deploy-ipv6-')),
+      key_path = join(dir, 'id_ed25519'),
+      shell_calls = []
+    globalThis.__opsTestSoftDeployCalls = shell_calls
+    try {
+      await writeFile(key_path, 'dummy-key')
+      const built = await Bun.build({
+          entrypoints: [import.meta.dirname + '/../soft/lib/deploy.js'],
+          target: 'bun',
+          plugins: [
+            {
+              name: 'offline-soft-deploy',
+              setup(build) {
+                build.onResolve(
+                  {
+                    filter:
+                      /^(lib\/zx\.js|\.\.\/\.\.\/nix\/lib\/gen\.js|\.\.\/\.\.\/nix\/lib\/host\.js|\.\/path\.js)$/
+                  },
+                  ({ path }) => ({ path, namespace: 'stub' })
+                )
+                build.onLoad(
+                  { filter: /.*/, namespace: 'stub' },
+                  ({ path }) => {
+                    if (path === 'lib/zx.js') {
+                      return {
+                        contents: [
+                          'const zx = (strings, ...values) => {',
+                          '  const call = { strings: [...strings], values, stdin: "" }',
+                          '  globalThis.__opsTestSoftDeployCalls.push(call)',
+                          '  const proc = Promise.resolve({ exitCode: 0, stdout: "", stderr: "" })',
+                          '  proc.quiet = () => proc',
+                          '  proc.nothrow = () => proc',
+                          '  proc.stdin = { write: (s) => { call.stdin += s }, end: () => {} }',
+                          '  return proc',
+                          '}',
+                          'export default zx'
+                        ].join('\n'),
+                        loader: 'js'
+                      }
+                    }
+                    if (path === './path.js') {
+                      return {
+                        contents:
+                          'export const SSH_KEY = ' + JSON.stringify(key_path),
+                        loader: 'js'
+                      }
+                    }
+                    if (path.endsWith('/gen.js')) {
+                      return {
+                        contents:
+                          'export const VPS_SOFT=0,vpsConfMapLoad=async()=>new Map()',
+                        loader: 'js'
+                      }
+                    }
+                    return {
+                      contents: 'export const hostGenObjLi=()=>[]',
+                      loader: 'js'
+                    }
+                  }
+                )
+              }
+            }
+          ]
+        }),
+        { binDeploy: runBinDeploy } = await import(
+          'data:text/javascript;base64,' +
+            Buffer.from(await built.outputs[0].arrayBuffer()).toString('base64')
+        ),
+        host_li = [
+          {
+            name: 'v6-only',
+            ipv4: '',
+            ipv6: '2001:db8::5',
+            port: 2222,
+            system: 'x86_64-linux'
+          }
+        ],
+        conf_map = new Map([['v6-only', ['anydb/compact']]])
+
+      await runBinDeploy({
+        srv: 'anydb/compact',
+        unit: 'anydb-compactd',
+        bin: 'anydb-compactd',
+        user: 'anydb',
+        pkg: 'anydb_compact',
+        local_bin: '/tmp/anydb-compactd',
+        host_li,
+        conf_map
+      })
+
+      expect(shell_calls.map((c) => [c.strings[0], c.values.at(-1)])).toEqual([
+        [
+          'rsync -avz --delay-updates --chmod=0755 --chown=',
+          'root@[2001:db8::5]:/opt/bin/anydb-compactd'
+        ],
+        ['ssh -p ', 'root@2001:db8::5']
+      ])
+
+      shell_calls.length = 0
+      await runBinDeploy({
+        srv: 'anydb/compact',
+        unit: 'anydb-compactd',
+        bin: 'anydb-compactd',
+        user: 'anydb',
+        pkg: 'anydb_compact',
+        src: '/root/rs/any/anydb',
+        host_li,
+        conf_map
+      })
+
+      expect(shell_calls.map((c) => [c.strings[0], c.values.at(-1)])).toEqual([
+        ['ssh -p ', 'root@2001:db8::5'],
+        ['ssh -p ', 'root@2001:db8::5']
+      ])
+
+      shell_calls.length = 0
+      for (const bad_host of [
+        {
+          name: 'empty-host',
+          ipv4: '',
+          ipv6: '',
+          port: 22,
+          system: 'x86_64-linux'
+        },
+        {
+          name: 'blank-host',
+          ipv4: '   ',
+          ipv6: '  ',
+          port: 22,
+          system: 'x86_64-linux'
+        }
+      ]) {
+        await expect(
+          runBinDeploy({
+            srv: 'anydb/compact',
+            unit: 'anydb-compactd',
+            bin: 'anydb-compactd',
+            user: 'anydb',
+            pkg: 'anydb_compact',
+            local_bin: '/tmp/anydb-compactd',
+            host_li: [
+              {
+                name: 'valid-host',
+                ipv4: '198.51.100.1',
+                port: 22,
+                system: 'x86_64-linux'
+              },
+              bad_host
+            ],
+            conf_map: new Map([
+              ['valid-host', ['anydb/compact']],
+              [bad_host.name, ['anydb/compact']]
+            ])
+          })
+        ).rejects.toThrow('Missing deploy IP for host: ' + bad_host.name)
+      }
+      expect(shell_calls).toEqual([])
+    } finally {
+      delete globalThis.__opsTestSoftDeployCalls
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

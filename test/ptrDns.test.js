@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
 import {
   contaboConfPath,
   contaboPtrApply,
@@ -7,7 +8,9 @@ import {
   ptrPlanBuild
 } from '../tool/dns/ptr.js'
 
-test('ipCanonical normalizes compressed and expanded IPv6', () => {
+const OPS_ROOT = join(import.meta.dirname, '..')
+
+test('ipCanonical normalizes compressed, expanded, and IPv4-embedded IPv6', () => {
   expect(ipCanonical('198.51.100.11')).toBe('198.51.100.11')
   expect(ipCanonical('2001:db8:2288:4651::1')).toBe(
     '2001:db8:2288:4651:0:0:0:1'
@@ -15,16 +18,25 @@ test('ipCanonical normalizes compressed and expanded IPv6', () => {
   expect(ipCanonical('2001:0DB8:2288:4651:0000:0000:0000:0001')).toBe(
     '2001:db8:2288:4651:0:0:0:1'
   )
+  expect(ipCanonical('::ffff:192.0.2.1')).toBe('0:0:0:0:0:ffff:c000:201')
+  expect(ipCanonical('::ffff:198.51.100.1')).toBe('0:0:0:0:0:ffff:c633:6401')
+  expect(ipCanonical('0:0:0:0:0:ffff:198.51.100.1')).toBe(
+    '0:0:0:0:0:ffff:c633:6401'
+  )
+  expect(ipCanonical('::192.0.2.1')).toBe('0:0:0:0:0:0:c000:201')
+  expect(ipCanonical('64:ff9b::192.0.2.33')).toBe('64:ff9b:0:0:0:0:c000:221')
 })
 
-test('ptrPlanBuild emits update, create, and noop accurately', () => {
+test('ptrPlanBuild emits update, create, and noop accurately and rejects invalid TTL', () => {
   const current = [
       { ip: '198.51.100.11', ptr: 'smtp.example.org', ttl: 86400 },
-      { ip: '2001:db8:2288:4651:0:0:0:1', ptr: 'mx1.anydb.run', ttl: 3600 }
+      { ip: '2001:db8:2288:4651:0:0:0:1', ptr: 'mx1.anydb.run', ttl: 3600 },
+      { ip: '0:0:0:0:0:ffff:c633:6401', ptr: 'mx1.anydb.run', ttl: 3600 }
     ],
     target = [
       ['198.51.100.11', 'mx1.anydb.run'],
       ['2001:db8:2288:4651::1', 'mx1.anydb.run'],
+      ['::ffff:198.51.100.1', 'mx1.anydb.run'],
       ['198.51.100.22', 'mx2.anydb.run']
     ],
     plan = ptrPlanBuild(current, target, 3600)
@@ -32,8 +44,31 @@ test('ptrPlanBuild emits update, create, and noop accurately', () => {
   expect(plan.map((item) => [item.action, item.ip, item.ptr])).toEqual([
     ['update', '198.51.100.11', 'mx1.anydb.run'],
     ['noop', '2001:db8:2288:4651::1', 'mx1.anydb.run'],
+    ['noop', '::ffff:198.51.100.1', 'mx1.anydb.run'],
     ['create', '198.51.100.22', 'mx2.anydb.run']
   ])
+
+  for (const bad_ttl of [0, -1, 1.5, Number.NaN]) {
+    expect(() => ptrPlanBuild(current, target, bad_ttl)).toThrow(
+      'Invalid DNS TTL'
+    )
+  }
+
+  for (const cli_ttl of ['0', '-5', '1.5', 'abc']) {
+    const proc = Bun.spawnSync(
+      [
+        process.execPath,
+        '--no-env-file',
+        'tool/dns/ptr.js',
+        'sync',
+        '--ttl',
+        cli_ttl
+      ],
+      { cwd: OPS_ROOT, env: { PATH: process.env.PATH ?? '' } }
+    )
+    expect(proc.exitCode).not.toBe(0)
+    expect(proc.stderr.toString()).toContain('Invalid --ttl')
+  }
 })
 
 test('contaboPtrApply sends PUT for update and POST for create', async () => {

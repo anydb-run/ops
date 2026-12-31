@@ -24,7 +24,7 @@ in {
     etc."kache/config.toml".text = ''
       [cache]
       local_store = "${kacheCacheDir}"
-      local_max_size = "8GiB"
+      local_max_size = "48GiB"
       auto_gc = true
       gc_max_age_hours = 168
       auto_clean_idle_targets_days = 3

@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { sshHostUnbracket } from '../nix/lib/ssh.js'
 
 // Bundle the real generator without loading host inventory or mutating global mocks.
 const result = await Bun.build({
@@ -27,7 +31,7 @@ const result = await Bun.build({
       }
     ]
   }),
-  { anydbNodeNtBuild, anydbSrvNtBuild } = await import(
+  { anydbMailNodeNtBuild, anydbNodeNtBuild, anydbSrvNtBuild } = await import(
     'data:text/javascript;base64,' +
       Buffer.from(await result.outputs[0].arrayBuffer()).toString('base64')
   ),
@@ -318,23 +322,219 @@ test('valkey_listen and valkey_tls_listen reject unsafe or invalid addresses', (
 })
 
 test('IPv6 listeners and dual-stack peers retain the correct plane', () => {
-  const build = (ip_mode) =>
-      new Map(anydbSrvNtBuild(hosts[0], hosts, { ...net, ip_mode })),
+  const build = (ip_mode, opts = {}) =>
+      new Map(anydbSrvNtBuild(hosts[0], hosts, { ...net, ip_mode }, 2, opts)),
     v6 = build('ipv6'),
     dual_files = build('dual'),
-    dual = dual_files.get('node.nt')
+    dual = dual_files.get('node.nt'),
+    dual_override = build('dual', {
+      admin_listen: '127.0.0.1:19100',
+      pg_listen: '0.0.0.0:15432',
+      s3_listen: '0.0.0.0:19010',
+      valkey_listen: '127.0.0.1:16379'
+    })
   expect(v6.get('node.nt')).toContain('peer_listen: [2001:db8::3]:9000\n')
   expect(v6.get('node.nt')).toContain('admin_listen: [::1]:9100\n')
-  expect(dual).toContain('admin_listen: 127.0.0.1:9100\n')
+  expect(dual).toContain('admin_listen: [::1]:9100\n')
   expect(v6.get('pg.nt')).toContain('plain_listen: [::]:5432\n')
+  expect(dual_files.get('pg.nt')).toBe(
+    'enabled: true\nplain_listen: [::]:5432\n'
+  )
   expect(v6.get('s3.nt')).toContain('listen: [::]:9010\n')
+  expect(dual_files.get('s3.nt')).toBe('enabled: true\nlisten: [::]:9010\n')
   expect(v6.get('valkey.nt')).toBe('enabled: true\nplain_listen: [::1]:6379\n')
   expect(dual_files.get('valkey.nt')).toBe(
-    'enabled: true\nplain_listen: 127.0.0.1:6379\n'
+    'enabled: true\nplain_listen: [::1]:6379\n'
+  )
+  expect(dual_override.get('node.nt')).toContain(
+    'admin_listen: 127.0.0.1:19100\n'
+  )
+  expect(dual_override.get('pg.nt')).toBe(
+    'enabled: true\nplain_listen: 0.0.0.0:15432\n'
+  )
+  expect(dual_override.get('s3.nt')).toBe(
+    'enabled: true\nlisten: 0.0.0.0:19010\n'
+  )
+  expect(dual_override.get('valkey.nt')).toBe(
+    'enabled: true\nplain_listen: 127.0.0.1:16379\n'
   )
   expect(dual).toContain('  - [2001:db8::1]:9000\n')
   expect(dual).toContain('  - 192.0.2.1:9001\n')
-  expect(dual.match(/@/g)).toHaveLength(3)
+  expect(dual).toContain(
+    '  consensus_peer_li:\n' +
+      '    - 2@192.0.2.1:9002\n' +
+      '    - 2@[2001:db8::1]:9002\n' +
+      '    - 3@192.0.2.2:9002\n' +
+      '    - 3@[2001:db8::2]:9002\n' +
+      '    - 1@192.0.2.3:9002\n' +
+      '    - 1@[2001:db8::3]:9002\n'
+  )
+  expect(dual.match(/@/g)).toHaveLength(6)
+})
+
+test('anydbMailNodeNtBuild uses [::1]:9101 in dual mode and sshBash/sshReinstallForget format IPv6 addresses', async () => {
+  const mail_host = ['mail-1', '198.51.100.1', 24, '', '2001:db8::1'],
+    mail_dual = anydbMailNodeNtBuild(mail_host, hosts, {
+      ...net,
+      ip_mode: 'dual'
+    })
+  expect(mail_dual).toContain('admin_listen: [::1]:9101\n')
+
+  const dir = await mkdtemp(join(tmpdir(), 'ssh-bracket-'))
+  try {
+    const key_path = join(dir, 'id_ed25519')
+    await writeFile(key_path, 'test-key')
+    const ssh_result = await Bun.build({
+        entrypoints: [import.meta.dirname + '/__ssh_harness__.js'],
+        target: 'bun',
+        plugins: [
+          {
+            name: 'synthetic-ssh',
+            setup(build) {
+              build.onResolve(
+                { filter: /__ssh_harness__\.js$/ },
+                ({ path }) => ({ path, namespace: 'ssh-fixture' })
+              )
+              build.onResolve({ filter: /^\.\.\/nix\/lib\/ssh\.js$/ }, () => ({
+                path: resolve(import.meta.dirname, '../nix/lib/ssh.js')
+              }))
+              build.onResolve(
+                { filter: /^(lib\/zx\.js|\.\/path\.js)$/ },
+                ({ path }) => ({ path, namespace: 'ssh-fixture' })
+              )
+              build.onLoad(
+                { filter: /.*/, namespace: 'ssh-fixture' },
+                ({ path }) => {
+                  if (path.endsWith('__ssh_harness__.js')) {
+                    return {
+                      contents:
+                        'export { sshBash, sshReinstallForget } from "../nix/lib/ssh.js"\nexport { ssh_calls } from "lib/zx.js"\n',
+                      loader: 'js'
+                    }
+                  }
+                  if (path === './path.js') {
+                    return {
+                      contents:
+                        'export const SSH_KEY = ' + JSON.stringify(key_path),
+                      loader: 'js'
+                    }
+                  }
+                  return {
+                    contents: [
+                      'export const ssh_calls = []',
+                      'const zx = (strings, ...values) => {',
+                      '  ssh_calls.push({ strings: [...strings], values })',
+                      '  const proc = Promise.resolve({ exitCode: 0, stdout: "", stderr: "" })',
+                      '  proc.quiet = () => proc',
+                      '  proc.nothrow = () => proc',
+                      '  proc.stdin = { write: () => {}, end: () => {} }',
+                      '  return proc',
+                      '}',
+                      'export default zx'
+                    ].join('\n'),
+                    loader: 'js'
+                  }
+                }
+              )
+            }
+          }
+        ]
+      }),
+      { sshBash, sshReinstallForget, ssh_calls } = await import(
+        'data:text/javascript;base64,' +
+          Buffer.from(await ssh_result.outputs[0].arrayBuffer()).toString(
+            'base64'
+          )
+      )
+
+    expect(sshHostUnbracket('198.51.100.1')).toBe('198.51.100.1')
+    expect(sshHostUnbracket('2001:db8::1')).toBe('2001:db8::1')
+    expect(sshHostUnbracket('[2001:db8::1]')).toBe('2001:db8::1')
+    expect(sshHostUnbracket(' [2001:db8::1] ')).toBe('2001:db8::1')
+
+    await sshBash('198.51.100.1', 'true')
+    await sshBash('2001:db8::1', 'true')
+    await sshBash('[2001:db8::1]', 'true')
+    expect(ssh_calls.map((c) => c.values[2])).toEqual([
+      'root@198.51.100.1',
+      'root@2001:db8::1',
+      'root@2001:db8::1'
+    ])
+
+    ssh_calls.length = 0
+    await sshReinstallForget('198.51.100.1', 22)
+    await sshReinstallForget('2001:db8::1', 22)
+    await sshReinstallForget('[2001:db8::1]', 22)
+    await sshReinstallForget('198.51.100.1', 2222)
+    await sshReinstallForget('2001:db8::1', 2222)
+    await sshReinstallForget('[2001:db8::1]', 2222)
+    expect(ssh_calls.map((c) => c.values.at(-1))).toEqual([
+      '198.51.100.1',
+      '2001:db8::1',
+      '2001:db8::1',
+      '[198.51.100.1]:2222',
+      '[2001:db8::1]:2222',
+      '[2001:db8::1]:2222'
+    ])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('admin_listen, pg_listen, and s3_listen support net_cfg fallback, opts override, and reject invalid/null values', () => {
+  const from_net = new Map(
+      anydbSrvNtBuild(hosts[0], hosts, {
+        ...net,
+        admin_listen: '127.0.0.1:19100',
+        pg_listen: '0.0.0.0:15432',
+        s3_listen: '0.0.0.0:19010'
+      })
+    ),
+    from_opts = new Map(
+      anydbSrvNtBuild(
+        hosts[0],
+        hosts,
+        {
+          ...net,
+          admin_listen: '127.0.0.1:19100',
+          pg_listen: '0.0.0.0:15432',
+          s3_listen: '0.0.0.0:19010'
+        },
+        1,
+        {
+          admin_listen: '[::1]:29100',
+          pg_listen: '[::]:25432',
+          s3_listen: '[::]:29010'
+        }
+      )
+    )
+  expect(from_net.get('node.nt')).toContain('admin_listen: 127.0.0.1:19100\n')
+  expect(from_net.get('pg.nt')).toBe(
+    'enabled: true\nplain_listen: 0.0.0.0:15432\n'
+  )
+  expect(from_net.get('s3.nt')).toBe('enabled: true\nlisten: 0.0.0.0:19010\n')
+  expect(from_opts.get('node.nt')).toContain('admin_listen: [::1]:29100\n')
+  expect(from_opts.get('pg.nt')).toBe(
+    'enabled: true\nplain_listen: [::]:25432\n'
+  )
+  expect(from_opts.get('s3.nt')).toBe('enabled: true\nlisten: [::]:29010\n')
+
+  for (const key of ['admin_listen', 'pg_listen', 's3_listen']) {
+    for (const bad of [null, '', 'bad-listen', '127.0.0.1:0']) {
+      expect(() =>
+        anydbSrvNtBuild(hosts[0], hosts, { ...net, [key]: bad })
+      ).toThrow()
+      expect(() =>
+        anydbSrvNtBuild(
+          hosts[0],
+          hosts,
+          { ...net, [key]: '127.0.0.1:19999' },
+          1,
+          { [key]: bad }
+        )
+      ).toThrow()
+    }
+  }
 })
 
 test('rejects ambiguous identities, unsupported metadata and invalid settings', () => {
@@ -641,7 +841,7 @@ test('map-shaped extra_ip_li propagates to peers in server and node configs whil
   ).get('node.nt')
   expect(srv_arr_nt.split('203.0.113.99:9000')).toHaveLength(2)
   expect(srv_arr_nt.split('203.0.113.99:9001')).toHaveLength(2)
-  expect(srv_arr_nt).not.toContain('203.0.113.99:9002')
+  expect(srv_arr_nt.split('203.0.113.99:9002')).toHaveLength(2)
 
   const node_arr_nt = anydbNodeNtBuild(node_host, hosts, node_net, {
     extra_ip_li: [

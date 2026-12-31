@@ -353,22 +353,38 @@ const CERT_ROOT = join(import.meta.dirname, '../../../anydb/proto/cert'),
       'password: ' + password,
       ''
     ].join('\n'),
-  credNtPasswordParse = (raw) => {
+  credNtCredParse = (raw) => {
+    const out = {}
     for (const line of String(raw ?? '').split(/\r?\n/)) {
       const trimmed = line.trim()
       if (!trimmed || trimmed.startsWith('#')) continue
       const idx = trimmed.indexOf(':')
       if (idx <= 0) continue
-      const key = trimmed.slice(0, idx).trim()
-      if (key === 'password') {
-        const val = trimmed.slice(idx + 1).trim()
-        if (!val || /[\r\n\0]/.test(val)) {
-          throw Error('Invalid password entry in SMTP credential file')
-        }
-        return val
+      const key = trimmed.slice(0, idx).trim(),
+        val = trimmed.slice(idx + 1).trim()
+      if (/[\r\n\0]/.test(val)) {
+        throw Error('Invalid ' + key + ' entry in SMTP credential file')
       }
+      if (
+        (key === 'account' || key === 'smtp_host' || key === 'password') &&
+        key in out
+      ) {
+        throw Error(
+          'Duplicate ' + key + ' entry in existing SMTP credential file'
+        )
+      }
+      out[key] = val
     }
-    throw Error('Missing password entry in existing SMTP credential file')
+    if (!out.password) {
+      throw Error('Missing password entry in existing SMTP credential file')
+    }
+    if (!out.account) {
+      throw Error('Missing account entry in existing SMTP credential file')
+    }
+    if (!out.smtp_host) {
+      throw Error('Missing smtp_host entry in existing SMTP credential file')
+    }
+    return out
   },
   defaultPgExec = (dsn) => {
     const db = new SQL(dsn)
@@ -498,7 +514,29 @@ export const maskCertAccount = (identity) => {
       })
     }
     const existingText = await readFile(credPath, 'utf8'),
-      password = credNtPasswordParse(existingText),
+      existingCred = credNtCredParse(existingText),
+      [, , existingAccount] = parseEmail(
+        existingCred.account,
+        'smtp account in credential file'
+      ),
+      existingHost = cleanMailHost(existingCred.smtp_host)
+    if (existingAccount !== fullAccount) {
+      throw Error(
+        'Existing SMTP credential file account (' +
+          existingAccount +
+          ') does not match ' +
+          fullAccount
+      )
+    }
+    if (existingHost !== smtpHost) {
+      throw Error(
+        'Existing SMTP credential file smtp_host (' +
+          existingHost +
+          ') does not match ' +
+          smtpHost
+      )
+    }
+    const password = existingCred.password,
       permBits = st.mode & 0o777
     if (!dryRun && permBits !== CRED_FILE_MODE) {
       await chmod(credPath, CRED_FILE_MODE)
@@ -729,7 +767,7 @@ export const maskCertAccount = (identity) => {
       dkimOut = String(opts.dkimOut ?? '').trim(),
       includeWarmup = Boolean(opts.includeWarmup),
       alertUrl = String(opts.alertUrl ?? '').trim(),
-      tenantId = Number(opts.tenantId ?? 1),
+      tenantId = opts.tenantId === undefined ? 1 : Number(opts.tenantId),
       dbName = String(opts.dbName ?? 'anydb').trim(),
       opsBinding = String(opts.opsBinding ?? 'OPS').trim(),
       skipCertSql = Boolean(opts.skipCertSql),
@@ -737,6 +775,19 @@ export const maskCertAccount = (identity) => {
       sqlDir = String(opts.sqlDir ?? DEFAULT_SQL_DIR),
       workerEntry = String(opts.workerEntry ?? DEFAULT_WORKER_ENTRY),
       certSqlFiles = deps.sqlFileLi ?? SQL_FILE_LI
+    if (!Number.isSafeInteger(tenantId) || tenantId < 1) {
+      throw Error('Invalid tenantId: expected positive safe integer')
+    }
+    const [, accountDomain] = parseEmail(account, 'smtp account')
+    if (accountDomain !== zone) {
+      throw Error(
+        'SMTP account domain (' +
+          accountDomain +
+          ') must match zone (' +
+          zone +
+          ')'
+      )
+    }
     if (dkimOut) {
       await assertDkimOutTarget(dkimOut)
     }
@@ -1047,7 +1098,7 @@ export const maskCertAccount = (identity) => {
         'Warning: --api-token via CLI args exposes secrets in process listings; prefer ANYDB_API_TOKEN or --api-token-file (0600)'
       )
     }
-    return yargs(argv)
+    const parsed = yargs(argv)
       .scriptName('mail-import')
       .option('dry-run', {
         type: 'boolean',
@@ -1158,6 +1209,12 @@ export const maskCertAccount = (identity) => {
       .strict()
       .help()
       .parseSync()
+    if (!Number.isSafeInteger(parsed.tenantId) || parsed.tenantId < 1) {
+      throw Error(
+        'Invalid --tenant-id / ANYDB_TENANT_ID: expected positive safe integer'
+      )
+    }
+    return parsed
   }
 
 if (import.meta.main) {

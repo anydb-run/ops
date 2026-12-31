@@ -948,4 +948,93 @@ describe('EM1_09 ops/tool/mail/import.js', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  test('ensureSmtpCredFile rejects account/smtp_host mismatch or missing fields on reuse, and parseImportArgs/mailImportRun reject invalid tenantId', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mail-import-credcheck-')),
+      credPath = join(dir, 'smtp-cred.nt'),
+      missingFieldsPath = join(dir, 'missing-fields.nt'),
+      { sites, configRead } = makeSiteFixtures()
+    try {
+      await writeFile(
+        credPath,
+        [
+          'account: i@anydb.run',
+          'smtp_host: smtp.anydb.run',
+          'password: unit-test-password-value',
+          ''
+        ].join('\n'),
+        { mode: 0o600 }
+      )
+
+      const reused = await ensureSmtpCredFile(credPath, {
+        account: 'I@AnyDB.Run',
+        host: 'SMTP.AnyDB.Run.',
+        dryRun: true
+      })
+      expect(reused.action).toBe('reuse')
+      expect(reused.password).toBe('unit-test-password-value')
+
+      await expect(
+        ensureSmtpCredFile(credPath, {
+          account: 'other@anydb.run',
+          host: 'smtp.anydb.run',
+          dryRun: true
+        })
+      ).rejects.toThrow('account')
+
+      await expect(
+        ensureSmtpCredFile(credPath, {
+          account: 'i@anydb.run',
+          host: 'smtp.other.test',
+          dryRun: true
+        })
+      ).rejects.toThrow('smtp_host')
+
+      await writeFile(
+        missingFieldsPath,
+        'password: unit-test-password-value\n',
+        { mode: 0o600 }
+      )
+      await expect(
+        ensureSmtpCredFile(missingFieldsPath, {
+          account: 'i@anydb.run',
+          host: 'smtp.anydb.run',
+          dryRun: true
+        })
+      ).rejects.toThrow('Missing account entry')
+
+      for (const badArg of ['0', '-1', '1.5', 'abc', '9007199254740992']) {
+        expect(() => parseImportArgs(['--tenant-id', badArg], {})).toThrow(
+          'Invalid --tenant-id / ANYDB_TENANT_ID'
+        )
+      }
+      for (const badEnv of ['', '0', '-2', '1.5', 'abc', '9007199254740993']) {
+        expect(() => parseImportArgs([], { ANYDB_TENANT_ID: badEnv })).toThrow(
+          'Invalid --tenant-id / ANYDB_TENANT_ID'
+        )
+      }
+      expect(parseImportArgs(['--tenant-id', '7'], {}).tenantId).toBe(7)
+      expect(parseImportArgs([], { ANYDB_TENANT_ID: '42' }).tenantId).toBe(42)
+      expect(
+        parseImportArgs(['--tenant-id', '3'], { ANYDB_TENANT_ID: 'bad' })
+          .tenantId
+      ).toBe(3)
+
+      for (const badTenantId of [0, -1, 1.5, Number.NaN, 9007199254740992]) {
+        await expect(
+          mailImportRun(
+            {
+              dryRun: true,
+              credFile: credPath,
+              sqlDir: CERT_SQL_DIR,
+              tenantId: badTenantId
+            },
+            { sitesLoad: async () => sites, configRead }
+          )
+        ).rejects.toThrow('Invalid tenantId')
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

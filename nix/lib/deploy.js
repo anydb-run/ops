@@ -42,6 +42,7 @@ const optRead = (opt_li, key, def_val) => {
     }
     await keyEnsure()
     const ssh_opts = '-p ' + port + ' ' + sshOptLi().join(' ')
+    // Nix parses --to as a URL authority (requiring [ipv6]) and strips brackets before invoking ssh.
     await $`NIX_SSHOPTS=${ssh_opts} nix-copy-closure --to -s ${'root@' + sshHostBracket(ip)} ${sys_path}`
     const sw_sh = [
       srvSwitchCheck,
@@ -112,6 +113,18 @@ export const OPT_SYNC_ONLY = 1,
           ? await planFn(plan_names, { mailPlan: mail_plan })
           : await planFn(plan_names),
       ordered_li = hostDeployOrder(host_li, plan),
+      target_ip_li = ordered_li.map((item) => {
+        const name = item[HOST_NAME],
+          mesh_ip = use_mesh ? String(hostMeshIp(name) || '').trim() : '',
+          ip =
+            mesh_ip ||
+            String(item[HOST_IPV4] || '').trim() ||
+            String(item[HOST_IPV6] || '').trim()
+        if (!ip) {
+          throw new Error('Missing deploy IP for host: ' + name)
+        }
+        return ip
+      }),
       prebuilt_map = prebuilt
         ? new Map(host_li.map((host, i) => [host[HOST_NAME], prebuilt[i]]))
         : null,
@@ -134,8 +147,7 @@ export const OPT_SYNC_ONLY = 1,
     for (let i = 0; i < ordered_li.length; ++i) {
       const item = ordered_li[i],
         name = item[HOST_NAME],
-        mesh_ip = use_mesh ? hostMeshIp(name) : '',
-        ip = mesh_ip || item[HOST_IPV4] || item[HOST_IPV6],
+        ip = target_ip_li[i],
         port = item[HOST_PORT]
 
       if (!sync_only) {

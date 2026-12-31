@@ -76,10 +76,14 @@ export const DEFAULT_ACTION = 'reload',
       throw new Error('Invalid action: ' + action)
     }
     return host_li.map((host) => {
-      const mode = local_bin ? 'upload' : 'remote-build'
+      const mode = local_bin ? 'upload' : 'remote-build',
+        ip = String(host.ipv4 || '').trim() || String(host.ipv6 || '').trim()
+      if (!ip) {
+        throw new Error('Missing deploy IP for host: ' + host.name)
+      }
       return {
         name: host.name,
-        ip: host.ipv4,
+        ip,
         port: host.port || 22,
         system: host.system,
         srv,
@@ -110,12 +114,18 @@ export const DEFAULT_ACTION = 'reload',
       throw new Error('No hosts enable soft service: ' + opts.srv)
     }
     for (const step of plan_li) {
+      if (!String(step.ip || '').trim()) {
+        throw new Error('Missing deploy IP for host: ' + step.name)
+      }
+    }
+    for (const step of plan_li) {
+      const ip = String(step.ip).trim()
       if (step.mode === 'upload') {
         await keyEnsure()
         const rsh = 'ssh -p ' + step.port + ' ' + sshOptLi().join(' '),
           dest =
             'root@' +
-            sshHostBracket(step.ip) +
+            sshHostBracket(ip) +
             ':' +
             DEFAULT_BIN_DIR +
             '/' +
@@ -125,9 +135,9 @@ export const DEFAULT_ACTION = 'reload',
         if (!step.build_cmd) {
           throw new Error('Missing --src or --local-bin for ' + step.srv)
         }
-        await sshBash(step.ip, step.build_cmd, step.port)
+        await sshBash(ip, step.build_cmd, step.port)
       }
-      await sshBash(step.ip, step.reload_cmd, step.port)
+      await sshBash(ip, step.reload_cmd, step.port)
     }
     return plan_li
   }

@@ -27,6 +27,12 @@ export const keyEnsure = async () => {
     const raw = String(ip || '').trim()
     return raw.includes(':') && !raw.startsWith('[') ? '[' + raw + ']' : raw
   },
+  sshHostUnbracket = (ip) => {
+    const raw = String(ip || '').trim()
+    return raw.startsWith('[') && raw.endsWith(']')
+      ? raw.slice(1, -1).trim()
+      : raw
+  },
   sshOptLi = (jump = '') => {
     const hop = jump || env.OPS_SSH_JUMP || '',
       opts = [...SSH_BASE_OPT_LI]
@@ -41,16 +47,18 @@ export const keyEnsure = async () => {
     if (hop) opts.push('-J', hop)
     return opts
   },
-  sshReinstallForget = async (ip, port) => {
+  sshReinstallForget = async (ip, port = 22) => {
     const file = env.OPS_INSTALL_KNOWN_HOSTS,
-      target = port === 22 ? ip : '[' + ip + ']:' + port
+      unbracketed = sshHostUnbracket(ip),
+      target = port === 22 ? unbracketed : '[' + unbracketed + ']:' + port
     if (file) await $`ssh-keygen -f ${file} -R ${target}`.quiet().nothrow()
     else await $`ssh-keygen -R ${target}`.quiet().nothrow()
   },
   sshBash = async (ip, script, port = 22, nothrow = false, jump = '') => {
     await keyEnsure()
     const opt_li = sshOptLi(jump),
-      base = $`ssh -p ${port} ${opt_li} ${'root@' + ip} bash -s`,
+      ssh_ip = sshHostUnbracket(ip),
+      base = $`ssh -p ${port} ${opt_li} ${'root@' + ssh_ip} bash -s`,
       proc = nothrow ? base.nothrow() : base
     proc.stdin.write(script)
     proc.stdin.end()

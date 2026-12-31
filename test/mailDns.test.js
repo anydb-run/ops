@@ -306,6 +306,90 @@ describe('mailNodeParse and mailDnsRecords', () => {
         dkim: { s1: 'v=DKIM1;\0bad' }
       })
     ).toThrow('control characters not allowed')
+
+    // DMARC rua validation and custom values.
+    const customRua = mailDnsRecords({
+      domain: DOMAIN,
+      nodeLi: ['198.51.100.1'],
+      dmarcRua: 'mailto:a@example.test!10m, mailto:b@example.test'
+    })
+    expect(customRua).toContainEqual([
+      '_dmarc.' + DOMAIN,
+      'TXT',
+      [
+        'v=DMARC1; p=quarantine; rua=mailto:a@example.test!10m,mailto:b@example.test'
+      ],
+      LINE_DEFAULT
+    ])
+    const noRua = mailDnsRecords({
+      domain: DOMAIN,
+      nodeLi: ['198.51.100.1'],
+      dmarcRua: ''
+    })
+    expect(noRua).toContainEqual([
+      '_dmarc.' + DOMAIN,
+      'TXT',
+      ['v=DMARC1; p=quarantine'],
+      LINE_DEFAULT
+    ])
+    for (const badRua of [
+      'dmarc@example.test',
+      'https://example.test/dmarc',
+      'mailto:',
+      'mailto:not-an-email',
+      'mailto:bad@invalid',
+      'mailto:dmarc@example.test; p=none',
+      'mailto:dmarc@example.test,'
+    ]) {
+      expect(() =>
+        mailDnsRecords({
+          domain: DOMAIN,
+          nodeLi: ['198.51.100.1'],
+          dmarcRua: badRua
+        })
+      ).toThrow('Invalid DMARC rua')
+    }
+
+    // Optional /64 IPv6 outbound rotation SPF CIDR support and validation.
+    const spfWithIp6 = mailDnsRecords({
+      domain: DOMAIN,
+      nodeLi: ['198.51.100.1,2001:db8:1::1'],
+      spfIp6Cidr: ['2001:0db8:0001::/64', '2001:db8:1::/64', '2001:db8:2::/64']
+    })
+    expect(spfWithIp6).toContainEqual([
+      DOMAIN,
+      'TXT',
+      [
+        'v=spf1 mx a:smtp.example.test ip6:2001:db8:1::/64 ip6:2001:db8:2::/64 -all'
+      ],
+      LINE_DEFAULT
+    ])
+    expect(() =>
+      mailDnsRecords({
+        domain: DOMAIN,
+        nodeLi: ['198.51.100.1'],
+        spf: 'v=spf1 -all',
+        spfIp6Cidr: ['2001:db8::/64']
+      })
+    ).toThrow('Use either --spf or --spf-ip6-cidr')
+    for (const badCidr of [
+      '',
+      'not-a-cidr',
+      '198.51.100.0/24',
+      '2001:db8::1',
+      '2001:db8::/0',
+      '2001:db8::/129',
+      '2001:db8::/abc',
+      '2001:db8::/64/1'
+    ]) {
+      expect(() =>
+        mailDnsRecords({
+          domain: DOMAIN,
+          nodeLi: ['198.51.100.1'],
+          spfIp6Cidr: [badCidr]
+        })
+      ).toThrow('Invalid --spf-ip6-cidr')
+    }
   })
 })
 
@@ -583,6 +667,62 @@ describe('CLI tool/dns/mail.js offline execution', () => {
     )
     expect(bad_ttl.exitCode).not.toBe(0)
     expect(bad_ttl.stderr.toString()).toContain('Invalid --ttl')
+
+    const bad_rua_cli = Bun.spawnSync(
+      [
+        process.execPath,
+        '--no-env-file',
+        'tool/dns/mail.js',
+        DOMAIN,
+        '--node',
+        '198.51.100.1',
+        '--dmarc-rua',
+        'dmarc@example.test',
+        '--print'
+      ],
+      { cwd: OPS_ROOT, env: { PATH: process.env.PATH ?? '' } }
+    )
+    expect(bad_rua_cli.exitCode).not.toBe(0)
+    expect(bad_rua_cli.stderr.toString()).toContain('Invalid DMARC rua')
+
+    const ok_ip6_cli = Bun.spawnSync(
+      [
+        process.execPath,
+        '--no-env-file',
+        'tool/dns/mail.js',
+        DOMAIN,
+        '--node',
+        '198.51.100.1,2001:db8:1::1',
+        '--spf-ip6-cidr',
+        '2001:db8:1::/64',
+        '--print'
+      ],
+      { cwd: OPS_ROOT, env: { PATH: process.env.PATH ?? '' } }
+    )
+    expect(ok_ip6_cli.exitCode, ok_ip6_cli.stderr.toString()).toBe(0)
+    expect(JSON.parse(ok_ip6_cli.stdout.toString())).toContainEqual([
+      DOMAIN,
+      'TXT',
+      ['v=spf1 mx a:smtp.example.test ip6:2001:db8:1::/64 -all'],
+      LINE_DEFAULT
+    ])
+
+    const bad_ip6_cli = Bun.spawnSync(
+      [
+        process.execPath,
+        '--no-env-file',
+        'tool/dns/mail.js',
+        DOMAIN,
+        '--node',
+        '198.51.100.1',
+        '--spf-ip6-cidr',
+        '198.51.100.0/24',
+        '--print'
+      ],
+      { cwd: OPS_ROOT, env: { PATH: process.env.PATH ?? '' } }
+    )
+    expect(bad_ip6_cli.exitCode).not.toBe(0)
+    expect(bad_ip6_cli.stderr.toString()).toContain('Invalid --spf-ip6-cidr')
 
     const no_cred = Bun.spawnSync(
       [

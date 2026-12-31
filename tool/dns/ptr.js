@@ -65,8 +65,16 @@ const AUTH_URL =
     }
   },
   expandIpv6 = (raw) => {
-    const clean = String(raw).trim().toLowerCase()
+    let clean = String(raw).trim().toLowerCase()
     if (!isIPv6(clean)) throw new Error('Invalid IPv6 address: ' + raw)
+    const last_colon = clean.lastIndexOf(':'),
+      tail_part = last_colon >= 0 ? clean.slice(last_colon + 1) : ''
+    if (tail_part && isIPv4(tail_part)) {
+      const octets = tail_part.split('.').map(Number),
+        hi = (((octets[0] << 8) | octets[1]) >>> 0).toString(16),
+        lo = (((octets[2] << 8) | octets[3]) >>> 0).toString(16)
+      clean = clean.slice(0, last_colon + 1) + hi + ':' + lo
+    }
     const [head, tail] = clean.split('::'),
       left = head ? head.split(':') : [],
       right = tail !== undefined && tail ? tail.split(':') : [],
@@ -85,6 +93,9 @@ export const ipCanonical = (raw) => {
     throw new Error('Invalid IP address: ' + raw)
   },
   ptrPlanBuild = (current_li, target_li, ttl = 3600) => {
+    if (!Number.isInteger(ttl) || ttl < 1) {
+      throw new Error('Invalid DNS TTL: expected positive integer')
+    }
     const cur_map = new Map()
     for (const row of current_li ?? []) {
       if (!row?.ip) continue
@@ -331,6 +342,10 @@ const cli = async () => {
     .strict()
     .help()
     .parseSync()
+
+  if (!Number.isInteger(argv.ttl) || argv.ttl < 1) {
+    throw new Error('Invalid --ttl: expected positive integer')
+  }
 
   const cmd = String(argv._[0]),
     conf_rel = contaboConfPath(argv.contaboConf),

@@ -257,6 +257,7 @@ const redactSensitiveInText = (text, email_li, secret_li) => {
       },
       readReply: async () => {
         const line_li = []
+        let expected_code = ''
         while (true) {
           const line = await new Promise((resolve, reject) => {
             waiter = { resolve, reject }
@@ -265,6 +266,17 @@ const redactSensitiveInText = (text, email_li, secret_li) => {
           if (!SMTP_REPLY_LINE_RE.test(line)) {
             throw new Error('Malformed SMTP reply line: ' + line.slice(0, 80))
           }
+          const line_code = line.slice(0, 3)
+          if (!expected_code) {
+            expected_code = line_code
+          } else if (line_code !== expected_code) {
+            throw new Error(
+              'Inconsistent SMTP multiline reply code: expected ' +
+                expected_code +
+                ', got ' +
+                line_code
+            )
+          }
           line_li.push(line)
           if (line_li.length > MAX_REPLY_LINES) {
             throw new Error('SMTP reply exceeded ' + MAX_REPLY_LINES + ' lines')
@@ -272,8 +284,7 @@ const redactSensitiveInText = (text, email_li, secret_li) => {
           if (line.length >= 4 && line[3] === ' ') break
           if (line.length === 3) break
         }
-        const code = Number(line_li[line_li.length - 1].slice(0, 3))
-        return { code, text: line_li.join('\n') }
+        return { code: Number(expected_code), text: line_li.join('\n') }
       }
     }
   },

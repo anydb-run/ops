@@ -19,6 +19,72 @@ const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/,
     }
     return text
   },
+  dmarcRuaClean = (raw, zone) => {
+    if (raw === undefined) return 'mailto:dmarc@' + zone
+    const text = txtValClean(raw, 'DMARC rua')
+    if (!text) return ''
+    const uri_li = text.split(',').map((item) => item.trim())
+    for (const uri of uri_li) {
+      if (!uri || /[\s;]/.test(uri)) {
+        throw new Error('Invalid DMARC rua URI: ' + raw)
+      }
+      const match = /^mailto:([^!]+)(?:!(\d+[kmgt]?))?$/i.exec(uri)
+      if (!match) {
+        throw new Error(
+          'Invalid DMARC rua URI (expected mailto: address): ' + raw
+        )
+      }
+      const addr = match[1],
+        at = addr.indexOf('@')
+      if (at <= 0 || at !== addr.lastIndexOf('@')) {
+        throw new Error('Invalid DMARC rua email address: ' + raw)
+      }
+      const local = addr.slice(0, at),
+        domain = domainClean(addr.slice(at + 1))
+      if (
+        !local ||
+        !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) ||
+        local.startsWith('.') ||
+        local.endsWith('.') ||
+        local.includes('..') ||
+        !domain ||
+        !domain.includes('.')
+      ) {
+        throw new Error('Invalid DMARC rua email address: ' + raw)
+      }
+      labelsAssert(domain, uri)
+    }
+    return uri_li.join(',')
+  },
+  spfIp6CidrClean = (raw) => {
+    const text = txtValClean(raw, 'SPF IPv6 CIDR'),
+      parts = text.split('/')
+    if (parts.length !== 2) {
+      throw new Error('Invalid --spf-ip6-cidr (expected IPv6/prefix): ' + raw)
+    }
+    const [raw_ip, raw_prefix] = parts
+    if (!isIPv6(raw_ip) || !/^\d+$/.test(raw_prefix)) {
+      throw new Error('Invalid --spf-ip6-cidr (expected IPv6/prefix): ' + raw)
+    }
+    const prefix = Number(raw_prefix)
+    if (!Number.isInteger(prefix) || prefix < 1 || prefix > 128) {
+      throw new Error(
+        'Invalid --spf-ip6-cidr prefix length (expected 1..128): ' + raw
+      )
+    }
+    const norm_ip = new URL('https://[' + raw_ip + ']/').hostname.slice(1, -1)
+    return norm_ip + '/' + prefix
+  },
+  spfIp6CidrListParse = (raw) => {
+    if (raw === undefined) return []
+    const item_li = Array.isArray(raw) ? raw : [raw],
+      out_li = []
+    for (const item of item_li) {
+      const cidr = spfIp6CidrClean(item)
+      if (!out_li.includes(cidr)) out_li.push(cidr)
+    }
+    return out_li
+  },
   labelsAssert = (fqdn, raw) => {
     if (!fqdn || fqdn.length > 253) {
       throw new Error('Invalid DNS label: ' + raw)
@@ -247,20 +313,26 @@ export const mailNodeParse = (raw_li) => {
     if (!DMARC_POLICY_LI.includes(dmarc_policy)) {
       throw new Error('Invalid DMARC policy: ' + opts.dmarcPolicy)
     }
-    const dmarc_rua =
-        opts.dmarcRua === undefined
-          ? 'mailto:dmarc@' + zone
-          : txtValClean(opts.dmarcRua, 'DMARC rua'),
+    const dmarc_rua = dmarcRuaClean(opts.dmarcRua, zone),
       dmarc_txt =
         opts.dmarc !== undefined
           ? txtValClean(opts.dmarc, 'DMARC TXT value')
           : 'v=DMARC1; p=' +
             dmarc_policy +
             (dmarc_rua ? '; rua=' + dmarc_rua : ''),
-      spf_txt =
+      spf_ip6_li = spfIp6CidrListParse(opts.spfIp6Cidr)
+    if (opts.spf !== undefined && spf_ip6_li.length) {
+      throw new Error('Use either --spf or --spf-ip6-cidr, not both')
+    }
+    const spf_txt =
         opts.spf !== undefined
           ? txtValClean(opts.spf, 'SPF TXT value')
-          : 'v=spf1 mx a:' + smtp_host + ' -all',
+          : 'v=spf1 mx a:' +
+            smtp_host +
+            (spf_ip6_li.length
+              ? ' ' + spf_ip6_li.map((cidr) => 'ip6:' + cidr).join(' ')
+              : '') +
+            ' -all',
       rp_target = subFqdn(opts.returnPath ?? smtp_host, zone),
       bounce_host = 'b.' + zone,
       record_li = [],
@@ -390,8 +462,14 @@ const cli = async () => {
       type: 'string'
     })
     .option('spf', {
-      describe: 'Override apex SPF TXT record',
+      describe:
+        'Override apex SPF TXT record (include ip6:<prefix>/64 for /64 IPv6 outbound rotation)',
       type: 'string'
+    })
+    .option('spf-ip6-cidr', {
+      describe:
+        'IPv6 CIDR for /64 IPv6 outbound rotation in default SPF (e.g. 2001:db8::/64, repeatable)',
+      type: 'array'
     })
     .option('s1', {
       describe: 'DKIM TXT value for selector s1 (empty string removes)',
@@ -476,6 +554,7 @@ const cli = async () => {
       dryRun: argv.dryRun,
       verify: argv.verify,
       spf: argv.spf,
+      spfIp6Cidr: argv.spfIp6Cidr?.map(String),
       dkim: dkimArgParse(argv.dkim, argv.s1, argv.s2, dkim_base),
       returnPath: argv.returnPath,
       dmarcPolicy: argv.dmarcPolicy,

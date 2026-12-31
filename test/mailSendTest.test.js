@@ -468,6 +468,40 @@ describe('mail sendTest input and credential hardening (GV2_46)', () => {
 
     await expect(
       runMockServer((sock) => {
+        sock.write('220-mock-smtp.test\r\n250 mismatched greeting\r\n')
+      })
+    ).rejects.toThrow(/Inconsistent SMTP multiline reply code/)
+
+    await expect(
+      runMockServer((sock) => {
+        sock.write('220 mock-smtp.test ESMTP\r\n')
+        let buf = ''
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          if (buf.includes('EHLO ')) {
+            sock.write('250-mock-smtp.test\r\n550 mismatched ehlo\r\n')
+          }
+        })
+      })
+    ).rejects.toThrow(/Inconsistent SMTP multiline reply code/)
+
+    await expect(
+      runMockServer((sock) => {
+        sock.write('220 mock-smtp.test ESMTP\r\n')
+        let buf = ''
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          if (buf.includes('EHLO ')) {
+            sock.write(
+              '250-mock-smtp.test\r\n251-middle mismatch\r\n250 STARTTLS\r\n'
+            )
+          }
+        })
+      })
+    ).rejects.toThrow(/Inconsistent SMTP multiline reply code/)
+
+    await expect(
+      runMockServer((sock) => {
         sock.write('220 ' + 'a'.repeat(70 * 1024))
       })
     ).rejects.toThrow(/buffer exceeded/)

@@ -134,6 +134,10 @@ const MAX_RAW_LV_CNT = 16,
     }
     return value
   },
+  listenAddrResolve = (opts, net_cfg, key, fallback, label = key) => {
+    const raw = opts?.[key] !== undefined ? opts[key] : net_cfg?.[key]
+    return assertListenAddr(raw !== undefined ? raw : fallback, label)
+  },
   valkeyEnabledResolve = (opts = {}, net_cfg = {}) => {
     const enabled =
       opts.valkey_enabled !== undefined
@@ -741,7 +745,9 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       admin_listen = assertListenAddr(
         opts.admin_listen ??
           formatHostPort(
-            ip_mode === ANYDB_IP_MODE_V6 ? '::1' : '127.0.0.1',
+            ip_mode === ANYDB_IP_MODE_V6 || ip_mode === ANYDB_IP_MODE_DUAL
+              ? '::1'
+              : '127.0.0.1',
             default_admin_port
           ),
         'mail admin_listen'
@@ -898,6 +904,8 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       throw new Error('Invalid rpc_port for the three server planes')
     }
     const ip_mode = anydbIpModeResolve(net_cfg),
+      prefer_v6 =
+        ip_mode === ANYDB_IP_MODE_V6 || ip_mode === ANYDB_IP_MODE_DUAL,
       multi_channel =
         opts.multi_channel === true || net_cfg?.multi_channel === true,
       node_id = idx + 1,
@@ -906,24 +914,30 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       witness_port = rpc_base + 2,
       self_ch_li = hostChannelLi(host, net_cfg, opts),
       ip = self_ch_li[0].ip,
-      pg_listen =
-        opts.pg_listen ??
-        (ip_mode === ANYDB_IP_MODE_V6 ? '[::]:5432' : '0.0.0.0:5432'),
-      s3_listen =
-        opts.s3_listen ??
-        (ip_mode === ANYDB_IP_MODE_V6 ? '[::]:9010' : '0.0.0.0:9010'),
+      admin_listen = listenAddrResolve(
+        opts,
+        net_cfg,
+        'admin_listen',
+        prefer_v6 ? '[::1]:9100' : '127.0.0.1:9100'
+      ),
+      pg_listen = listenAddrResolve(
+        opts,
+        net_cfg,
+        'pg_listen',
+        prefer_v6 ? '[::]:5432' : '0.0.0.0:5432'
+      ),
+      s3_listen = listenAddrResolve(
+        opts,
+        net_cfg,
+        's3_listen',
+        prefer_v6 ? '[::]:9010' : '0.0.0.0:9010'
+      ),
       valkey_enabled = valkeyEnabledResolve(opts, net_cfg),
-      valkey_listen_raw =
-        opts.valkey_listen !== undefined
-          ? opts.valkey_listen
-          : net_cfg?.valkey_listen,
-      valkey_listen = assertListenAddr(
-        valkey_listen_raw !== undefined
-          ? valkey_listen_raw
-          : ip_mode === ANYDB_IP_MODE_V6
-            ? '[::1]:6379'
-            : '127.0.0.1:6379',
-        'valkey_listen'
+      valkey_listen = listenAddrResolve(
+        opts,
+        net_cfg,
+        'valkey_listen',
+        prefer_v6 ? '[::1]:6379' : '127.0.0.1:6379'
       ),
       // tls_listen only applies with matching node TLS certs and an allow or
       // require TLS mode; cert paths are not synthesized here.
@@ -1056,9 +1070,16 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
     for (const h of witness_li) {
       const h_id =
           srv_host_li.findIndex((s) => s[HOST_NAME] === h[HOST_NAME]) + 1,
-        h_opts = peerOptsFor(h, host, opts),
-        addr_li = hostPlaneAddrLi(h, net_cfg, witness_port, 'control', h_opts)
-      consensus_peer_lines.push('    - ' + h_id + '@' + addr_li[0])
+        h_opts = peerOptsFor(h, host, opts)
+      for (const addr of hostPlaneAddrLi(
+        h,
+        net_cfg,
+        witness_port,
+        'control',
+        h_opts
+      )) {
+        consensus_peer_lines.push('    - ' + h_id + '@' + addr)
+      }
     }
     const peer_extra = [],
       tls_lines = peerMtlsSectionLines(srv_host_li, net_cfg, opts)
@@ -1079,7 +1100,7 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       'data_dir: /var/lib/anydb/srv',
       'uds_dir: /run/anydb',
       'admin_uds: /run/anydb/admin.sock',
-      'admin_listen: ' + (ip_mode === 'ipv6' ? '[::1]:9100' : '127.0.0.1:9100'),
+      'admin_listen: ' + admin_listen,
       ...node_extra,
       // Reserve CPU 0 for kernel/NIC softirq, pin worker cores separately.
       'worker_core_cnt: ' + worker_core_cnt,
