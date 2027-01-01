@@ -127,7 +127,7 @@ test('B2 uses the native download endpoint with a fixed bucket prefix', () => {
 
 test('flattening only accepts apex lines with an explicit mainland subnet', async () => {
   const lines = [
-      [LINE_CN, 'cn.example.net', '219.141.136.0/24'],
+      [LINE_CN, 'cn.example.net', '192.0.2.0/24'],
       [LINE_DEFAULT, 'fallback.example.net', '']
     ],
     make = (flat) => siteConfig(domain, [dns, [apex, wild]], false, flat)
@@ -186,7 +186,7 @@ test('asset domains use the parent DNS zone and never issue apex certificates', 
   expect(() => siteConfig(domain, [dns, [route('0', '0.' + domain)]])).toThrow()
   expect(() =>
     siteConfig(domain, [dns, [route('0', null)]], false, [
-      [LINE_CN, 'edge.example.net', '123.1.2.0/24']
+      [LINE_CN, 'edge.example.net', '198.51.100.0/24']
     ])
   ).toThrow()
 })

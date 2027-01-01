@@ -356,7 +356,7 @@ test('slow submissions do not block origin or edge checks for other URLs', async
       [
         EDGE_ONE,
         [
-          async () => ['111.4.225.64'],
+          async () => ['198.51.100.1'],
           [
             100,
             async () => {
@@ -398,7 +398,7 @@ test('slow submissions do not block origin or edge checks for other URLs', async
 
 test('mixed batches stay within the shared probe limits', async () => {
   const origin = new URL('https://example.test/bucket'),
-    edges = new Map([[EDGE_ONE, [async () => ['111.4.225.64']]]]),
+    edges = new Map([[EDGE_ONE, [async () => ['198.51.100.1']]]]),
     rows = Array.from({ length: 96 }, (_, i) => [
       String(i),
       '1',
@@ -439,7 +439,7 @@ test('mixed batches stay within the shared probe limits', async () => {
 })
 
 test('only unreachable page probes use a spare address and both homepage addresses must pass', async () => {
-  const ips = ['104.21.16.1', '2606:4700::1'],
+  const ips = ['192.0.2.2', '2606:4700::1'],
     edges = new Map([[EDGE_ONE, [async () => ips]]]),
     calls = [],
     run = async (path, first) => {

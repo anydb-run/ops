@@ -17,7 +17,7 @@ import sqlWrap from './sqlWrap.js'
 const flatTick = (...arg_li) => tickRun(performance.now(), ...arg_li),
   domain = 'example.org',
   target = 'edge.example.net',
-  subnet = '219.141.136.0/24',
+  subnet = '192.0.2.0/24',
   name = domain + '.',
   ip = ['104.21.16.1', '104.21.32.1'],
   ip6 = ['2606:4700:3030::1'],
@@ -328,7 +328,7 @@ test('regional lines share one read per batch and advance independently', async 
         lines.map((line, i) => [
           line,
           target,
-          '123.10.' + i + '.0/24',
+          '198.51.100.' + i * 32 + '/27',
           EDGE_ESA
         ])
       ]
@@ -427,7 +427,7 @@ test('multiple DNS accounts share one lookup only for identical CDN sources', as
           [
             LINE_CN,
             i === 3 ? 'other.test' : target,
-            i === 4 ? '1.2.3.0/24' : subnet,
+            i === 4 ? '203.0.113.0/24' : subnet,
             provider
           ]
         ]

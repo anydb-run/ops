@@ -320,7 +320,7 @@ test('incremental release sends only delta, queues only mutable URLs and drains 
       [
         EDGE_ONE,
         [
-          async () => ['104.21.32.1'],
+          async () => ['192.0.2.1'],
           [
             100,
             async (urls) =>
@@ -438,7 +438,7 @@ test('bounded origin and CDN checks, independent URL progress and submission ret
     [EDGE_CF_SAAS, EDGE_ONE].map((kind) => [
       kind,
       [
-        async () => [kind === EDGE_ONE ? '111.4.225.64' : '104.21.32.1'],
+        async () => [kind === EDGE_ONE ? '198.51.100.1' : '192.0.2.1'],
         [
           kind === EDGE_ONE ? 100 : 30,
           async (urls) => {
@@ -457,7 +457,7 @@ test('bounded origin and CDN checks, independent URL progress and submission ret
     ])
   )
   const checks = async (name, ip, path) =>
-      ip === '104.21.32.1' && path === '/p0' && stale ? 1 : 0,
+      ip === '192.0.2.1' && path === '/p0' && stale ? 1 : 0,
     run = () => purge(adapter, host, origin, edges, null, undefined, checks)
   expect(await run()).toEqual([195, 30])
   expect(

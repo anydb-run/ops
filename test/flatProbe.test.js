@@ -43,13 +43,13 @@ test('only apex routes need credentials and the provider stays on each line', as
           [['example.org', 'CN', 3]],
           null,
           false,
-          [['CN', 'edge.test', '1.2.3.0/24']]
+          [['CN', 'edge.test', '203.0.113.0/24']]
         ],
         ['assets.test']
       ],
       async () => ({ default: keys })
     )
   expect(result).toEqual([
-    ['example.org', keys, [['CN', 'edge.test', '1.2.3.0/24', 3]], ['/']]
+    ['example.org', keys, [['CN', 'edge.test', '203.0.113.0/24', 3]], ['/']]
   ])
 })
