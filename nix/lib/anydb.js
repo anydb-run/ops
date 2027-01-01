@@ -150,6 +150,28 @@ const MAX_RAW_LV_CNT = 16,
     }
     return enabled
   },
+  workerEnabledResolve = (opts = {}, net_cfg = {}) => {
+    const enabled =
+      opts.worker_enabled !== undefined
+        ? opts.worker_enabled
+        : net_cfg?.worker_enabled !== undefined
+          ? net_cfg.worker_enabled
+          : false
+    if (typeof enabled !== 'boolean') {
+      throw new Error('worker_enabled must be a boolean')
+    }
+    return enabled
+  },
+  isLoopbackListenAddr = (addr) => {
+    const clean = String(addr || '').trim()
+    if (clean.startsWith('[')) {
+      const end = clean.indexOf(']')
+      return end > 0 && clean.slice(1, end) === '::1'
+    }
+    const colon = clean.lastIndexOf(':')
+    const host = colon > 0 ? clean.slice(0, colon) : clean
+    return host === '127.0.0.1' || host === 'localhost'
+  },
   isPrivateIp = (ip) => {
     const clean = ip.startsWith('[') && ip.endsWith(']') ? ip.slice(1, -1) : ip
     if (clean.includes(':')) {
@@ -647,17 +669,57 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       }
     }
     const rpc_base = net_cfg.rpc_port,
-      port_li = [
-        rpc_base,
-        rpc_base + 1,
-        rpc_base + 2,
-        net_cfg.compact_port
-      ].filter((p) => Number.isInteger(p) && p > 0)
+      port_set = new Set(
+        [rpc_base, rpc_base + 1, rpc_base + 2, net_cfg.compact_port].filter(
+          (p) => Number.isInteger(p) && p > 0
+        )
+      ),
+      pushNonLoopbackPort = (raw, label) => {
+        if (raw === undefined) return
+        const clean = assertListenAddr(raw, label)
+        if (!isLoopbackListenAddr(clean)) {
+          port_set.add(listenAddrPort(clean, label))
+        }
+      }
+    if (valkeyEnabledResolve(opts, net_cfg)) {
+      const vk_plain =
+          opts.valkey_listen !== undefined
+            ? opts.valkey_listen
+            : net_cfg?.valkey_listen,
+        vk_tls =
+          opts.valkey_tls_listen !== undefined
+            ? opts.valkey_tls_listen
+            : net_cfg?.valkey_tls_listen
+      pushNonLoopbackPort(vk_plain, 'valkey_listen')
+      pushNonLoopbackPort(vk_tls, 'valkey_tls_listen')
+    }
+    if (workerEnabledResolve(opts, net_cfg)) {
+      const worker_listen =
+        opts.worker_http_listen !== undefined
+          ? opts.worker_http_listen
+          : net_cfg?.worker_http_listen
+      pushNonLoopbackPort(worker_listen, 'worker_http_listen')
+    }
+    const extra_ports =
+      opts.peer_port_li !== undefined
+        ? opts.peer_port_li
+        : net_cfg?.peer_port_li
+    if (extra_ports !== undefined) {
+      if (!Array.isArray(extra_ports)) {
+        throw new Error('peer_port_li must be an array of TCP/UDP ports')
+      }
+      for (const p of extra_ports) {
+        if (!Number.isInteger(p) || p < 1 || p > 65535) {
+          throw new Error('Invalid peer_port_li port: ' + String(p))
+        }
+        port_set.add(p)
+      }
+    }
     return (
       [
         'PEERS_V4="' + Array.from(v4_set).join(' ') + '"',
         'PEERS_V6="' + Array.from(v6_set).join(' ') + '"',
-        'PORTS="' + port_li.join(' ') + '"'
+        'PORTS="' + Array.from(port_set).join(' ') + '"'
       ].join('\n') + '\n'
     )
   },
@@ -972,7 +1034,21 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
         opts.set_width ?? ANYDB_PROD_SET_WIDTH
       ),
       has_dedicated_compact = opts.has_dedicated_compact === true,
-      worker_enabled = opts.worker_enabled ?? net_cfg.worker_enabled ?? false,
+      worker_enabled = workerEnabledResolve(opts, net_cfg),
+      worker_http_listen_raw =
+        opts.worker_http_listen !== undefined
+          ? opts.worker_http_listen
+          : net_cfg?.worker_http_listen,
+      worker_http_listen =
+        worker_http_listen_raw === undefined
+          ? undefined
+          : assertListenAddr(worker_http_listen_raw, 'worker_http_listen'),
+      worker_lines = [
+        'enabled: ' + worker_enabled,
+        ...(worker_http_listen === undefined
+          ? []
+          : ['listen: ' + worker_http_listen])
+      ],
       vcpu_cnt =
         Number.isInteger(opts.vcpu_cnt) && opts.vcpu_cnt > 0
           ? opts.vcpu_cnt
@@ -1125,7 +1201,7 @@ export const anydbClusterNeedsMtls = (host_li, net_cfg = {}, opts = {}) => {
       ['obj.nt', 'enabled: true\nnvme_li:\n' + nvme_lines.join('\n') + '\n'],
       ['pg.nt', 'enabled: true\nplain_listen: ' + pg_listen + '\n'],
       ['s3.nt', 'enabled: true\nlisten: ' + s3_listen + '\n'],
-      ['worker.nt', 'enabled: ' + worker_enabled + '\n'],
+      ['worker.nt', worker_lines.join('\n') + '\n'],
       ['cron.nt', 'enabled: true\n'],
       ['compact.nt', 'enabled: ' + !has_dedicated_compact + '\n'],
       ['valkey.nt', valkey_lines.join('\n') + '\n']

@@ -31,7 +31,12 @@ const result = await Bun.build({
       }
     ]
   }),
-  { anydbMailNodeNtBuild, anydbNodeNtBuild, anydbSrvNtBuild } = await import(
+  {
+    anydbMailNodeNtBuild,
+    anydbNodeNtBuild,
+    anydbPeersEnvBuild,
+    anydbSrvNtBuild
+  } = await import(
     'data:text/javascript;base64,' +
       Buffer.from(await result.outputs[0].arrayBuffer()).toString('base64')
   ),
@@ -184,10 +189,70 @@ test('worker.nt defaults to disabled and respects net_cfg and opts overrides', (
       anydbSrvNtBuild(hosts[0], hosts, { ...net, worker_enabled: true }, 1, {
         worker_enabled: false
       })
+    ).get('worker.nt'),
+    with_listen_net = new Map(
+      anydbSrvNtBuild(hosts[0], hosts, {
+        ...net,
+        worker_enabled: true,
+        worker_http_listen: '0.0.0.0:8787'
+      })
+    ).get('worker.nt'),
+    with_listen_opts = new Map(
+      anydbSrvNtBuild(
+        hosts[0],
+        hosts,
+        {
+          ...net,
+          worker_enabled: true,
+          worker_http_listen: '0.0.0.0:8787'
+        },
+        1,
+        { worker_http_listen: '[::]:18787' }
+      )
     ).get('worker.nt')
   expect(from_net).toBe('enabled: true\n')
   expect(from_opts).toBe('enabled: true\n')
   expect(from_opts_off).toBe('enabled: false\n')
+  expect(with_listen_net).toBe('enabled: true\nlisten: 0.0.0.0:8787\n')
+  expect(with_listen_opts).toBe('enabled: true\nlisten: [::]:18787\n')
+  for (const bad of ['true', 1, null, {}]) {
+    expect(() =>
+      anydbSrvNtBuild(hosts[0], hosts, { ...net, worker_enabled: bad })
+    ).toThrow()
+  }
+  for (const bad of ['', 'bad-addr', '127.0.0.1:0', null]) {
+    expect(() =>
+      anydbSrvNtBuild(hosts[0], hosts, {
+        ...net,
+        worker_enabled: true,
+        worker_http_listen: bad
+      })
+    ).toThrow()
+  }
+})
+
+test('anydbPeersEnvBuild keeps default ports and appends non-loopback valkey/worker or peer_port_li', () => {
+  const default_env = anydbPeersEnvBuild(hosts, { ...net, compact_port: 9310 }),
+    loopback_env = anydbPeersEnvBuild(hosts, {
+      ...net,
+      compact_port: 9310,
+      valkey_listen: '127.0.0.1:6379',
+      worker_enabled: true,
+      worker_http_listen: '[::1]:8787'
+    }),
+    bench_env = anydbPeersEnvBuild(
+      hosts,
+      { ...net, compact_port: 9310 },
+      {
+        valkey_listen: '0.0.0.0:6379',
+        worker_enabled: true,
+        worker_http_listen: '0.0.0.0:8787',
+        peer_port_li: [6379, 9400]
+      }
+    )
+  expect(default_env).toContain('PORTS="9000 9001 9002 9310"\n')
+  expect(loopback_env).toContain('PORTS="9000 9001 9002 9310"\n')
+  expect(bench_env).toContain('PORTS="9000 9001 9002 9310 6379 8787 9400"\n')
 })
 
 test('valkey.nt supports explicit enable flag while defaulting to enabled', () => {

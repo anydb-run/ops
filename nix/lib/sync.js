@@ -408,7 +408,25 @@ export const SYNC_MISE_CHANGED = 0,
           )
         : null,
       peers = anydbPeersEnvBuild(cluster_li, ANYDB_NET, {
-        extra_ip_li: opts?.extra_ip_li
+        extra_ip_li: opts?.extra_ip_li,
+        ...(opts?.valkey_enabled !== undefined
+          ? { valkey_enabled: opts.valkey_enabled }
+          : {}),
+        ...(opts?.valkey_listen !== undefined
+          ? { valkey_listen: opts.valkey_listen }
+          : {}),
+        ...(opts?.valkey_tls_listen !== undefined
+          ? { valkey_tls_listen: opts.valkey_tls_listen }
+          : {}),
+        ...(opts?.worker_enabled !== undefined
+          ? { worker_enabled: opts.worker_enabled }
+          : {}),
+        ...(opts?.worker_http_listen !== undefined
+          ? { worker_http_listen: opts.worker_http_listen }
+          : {}),
+        ...(opts?.peer_port_li !== undefined
+          ? { peer_port_li: opts.peer_port_li }
+          : {})
       })
     checkStorageGroup(srv_li, conf_map)
     for (const host of target_li) {
@@ -479,7 +497,21 @@ export const SYNC_MISE_CHANGED = 0,
           ? anydbSrvNtBuild(host, srv_li, ANYDB_NET, raw_cnt, {
               has_dedicated_compact,
               peer_mtls: need_mtls,
-              worker_enabled: opts?.worker_enabled,
+              ...(opts?.worker_enabled !== undefined
+                ? { worker_enabled: opts.worker_enabled }
+                : {}),
+              ...(opts?.worker_http_listen !== undefined
+                ? { worker_http_listen: opts.worker_http_listen }
+                : {}),
+              ...(opts?.valkey_enabled !== undefined
+                ? { valkey_enabled: opts.valkey_enabled }
+                : {}),
+              ...(opts?.valkey_listen !== undefined
+                ? { valkey_listen: opts.valkey_listen }
+                : {}),
+              ...(opts?.valkey_tls_listen !== undefined
+                ? { valkey_tls_listen: opts.valkey_tls_listen }
+                : {}),
               multi_channel: opts?.multi_channel,
               extra_ip_li: opts?.extra_ip_li
             })
