@@ -528,13 +528,35 @@ describe('host tree and nix config helpers', () => {
       await rm(tmp_dir, { recursive: true, force: true })
     }
 
-    const rust_srv_nix = await read(join(DIR_NIX, 'soft/anydb/service.nix')),
+    const soft_default_nix = await read(join(DIR_NIX, 'soft/default.nix')),
+      profile_nix = await read(join(DIR_NIX, 'soft/profile.nix')),
+      rust_srv_nix = await read(join(DIR_NIX, 'soft/anydb/service.nix')),
       anydb_base_nix = await read(join(DIR_NIX, 'soft/anydb/default.nix')),
       compact_nix = await read(join(DIR_NIX, 'soft/anydb/compact.nix')),
       srv_nix = await read(join(DIR_NIX, 'soft/anydb/srv.nix')),
       dns_nix = await read(join(DIR_NIX, 'soft/anydb/dns.nix')),
       mail_nix = await read(join(DIR_NIX, 'soft/anydb/mail.nix')),
       flake_nix = await read(join(DIR_NIX, 'flake.nix'))
+    expect(soft_default_nix).toContain('./profile.nix')
+    for (const pkg of [
+      'perf',
+      'bpftrace',
+      'bcc',
+      'inferno',
+      'sysstat',
+      'strace',
+      'tcpdump',
+      'wireshark-cli',
+      'iperf3',
+      'postgresql',
+      'hyperfine',
+      'valkey',
+      'memtier-benchmark',
+      'awscli2'
+    ]) {
+      expect(profile_nix).toContain(pkg)
+    }
+    expect(profile_nix).not.toContain('rustfilt')
     expect(rust_srv_nix).toContain('Type = "notify";')
     expect(rust_srv_nix).toContain('ExecReload =')
     expect(rust_srv_nix).toContain('LimitMEMLOCK = "infinity";')

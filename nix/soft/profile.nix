@@ -15,5 +15,8 @@
     iperf3
     postgresql
     hyperfine
+    valkey
+    memtier-benchmark
+    awscli2
   ];
 }
