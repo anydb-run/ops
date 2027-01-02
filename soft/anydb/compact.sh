@@ -8,5 +8,4 @@ exec bun "$DIR/../deploy.js" anydb/compact \
   --bin anydb-compactd \
   --user anydb \
   --pkg anydb_compact \
-  --features role-compact \
   "$@"

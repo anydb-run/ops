@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SOFT_ANYDB_MAIL, softNameLi } from '../lib/nix/SOFT.js'
@@ -64,6 +64,39 @@ describe('soft binary hot-swap deployment helpers', () => {
     expect(build).toContain(
       "mv -f '/opt/bin/anydb-compactd.new' '/opt/bin/anydb-compactd'"
     )
+  })
+
+  test('soft/anydb wrappers target standalone crates without stale role-compact feature', async () => {
+    const ops_root = join(import.meta.dirname, '..'),
+      [compact_sh, srv_sh] = await Promise.all([
+        readFile(join(ops_root, 'soft/anydb/compact.sh'), 'utf8'),
+        readFile(join(ops_root, 'soft/anydb/srv.sh'), 'utf8')
+      ])
+    expect(compact_sh).toContain('--pkg anydb_compact')
+    expect(compact_sh).not.toContain('role-compact')
+    expect(srv_sh).toContain('--pkg anydb_srv')
+    expect(srv_sh).not.toContain('--features')
+
+    const compact_dry = Bun.spawnSync(
+        ['bash', 'soft/anydb/compact.sh', '--src', '/tmp/anydb', '--dry-run'],
+        { cwd: ops_root }
+      ),
+      compact_plan = JSON.parse(compact_dry.stdout.toString())
+    expect(compact_dry.exitCode).toBe(0)
+    expect(compact_plan.length).toBeGreaterThan(0)
+    expect(compact_plan[0].pkg).toBe('anydb_compact')
+    expect(compact_plan[0].features).toBe('')
+    expect(compact_plan[0].build_cmd).not.toContain('--features')
+
+    const srv_dry = Bun.spawnSync(
+        ['bash', 'soft/anydb/srv.sh', '--src', '/tmp/anydb', '--dry-run'],
+        { cwd: ops_root }
+      ),
+      srv_plan = JSON.parse(srv_dry.stdout.toString())
+    expect(srv_dry.exitCode).toBe(0)
+    expect(srv_plan.length).toBeGreaterThan(0)
+    expect(srv_plan[0].pkg).toBe('anydb_srv')
+    expect(srv_plan[0].features).toBe('')
   })
 
   test('supports dry-run plan generation over public IP without EasyTier', async () => {
