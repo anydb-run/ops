@@ -18,9 +18,7 @@ const DEFAULT_BIN_DIR = '/opt/bin',
       out.set(host.name, resolved ? resolved[VPS_SOFT] : [])
     }
     return out
-  }
-
-export const DEFAULT_ACTION = 'reload',
+  },
   softHostLi = (soft_name, host_li, conf_map) =>
     host_li.filter((host) => {
       const soft_li = conf_map.get(host.name) || []
@@ -103,7 +101,9 @@ export const DEFAULT_ACTION = 'reload',
             : ''
       }
     })
-  },
+  }
+
+export const DEFAULT_ACTION = 'reload',
   binDeploy = async (opts) => {
     const all_host_li = opts.host_li || hostGenObjLi(),
       conf_map = opts.conf_map || (await hostSoftMapLoad(all_host_li)),

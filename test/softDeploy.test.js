@@ -68,13 +68,7 @@ const loadSoftDeploy = async ({ zxImpl, genImpl, hostImpl, pathImpl } = {}) => {
   )
 }
 
-const {
-  binDeploy,
-  deployPlanBuild,
-  remoteBuildCmd,
-  remoteReloadCmd,
-  softHostLi
-} = await loadSoftDeploy({
+const { binDeploy } = await loadSoftDeploy({
   genImpl: [
     'export const VPS_SOFT = 0',
     'export const vpsConfMapLoad = async () => new Map([',
@@ -165,7 +159,7 @@ describe('soft binary hot-swap deployment helpers', () => {
     expect(softNameLi([SOFT_ANYDB_MAIL])).toEqual(['anydb/mail'])
   })
 
-  test('filters hosts enabling target grouped soft service', () => {
+  test('filters hosts enabling target grouped soft service', async () => {
     const host_li = [
         {
           name: 'srv-a',
@@ -185,32 +179,71 @@ describe('soft binary hot-swap deployment helpers', () => {
         ['cmp-a', ['easytier', 'anydb/compact']]
       ])
     expect(
-      softHostLi('anydb/compact', host_li, conf_map).map((h) => h.name)
+      (
+        await binDeploy({
+          srv: 'anydb/compact',
+          local_bin: '/tmp/anydb-compactd',
+          host_li,
+          conf_map,
+          dry_run: true
+        })
+      ).map((h) => h.name)
     ).toEqual(['cmp-a'])
     expect(
-      softHostLi('anydb/srv', host_li, conf_map).map((h) => h.name)
+      (
+        await binDeploy({
+          srv: 'anydb/srv',
+          local_bin: '/tmp/anydbd',
+          host_li,
+          conf_map,
+          dry_run: true
+        })
+      ).map((h) => h.name)
     ).toEqual(['srv-a'])
   })
 
-  test('builds graceful reload and atomic build commands', () => {
-    const reload = remoteReloadCmd('anydb-compactd', 'reload')
-    expect(reload).toContain("systemctl reload 'anydb-compactd'")
-    expect(reload).toContain("systemctl is-active --quiet 'anydb-compactd'")
-    expect(() => remoteReloadCmd('anydb-compactd', 'stop')).toThrow(
-      'Invalid action: stop'
+  test('builds graceful reload and atomic build commands', async () => {
+    const host_li = [
+        {
+          name: 'cmp-a',
+          ipv4: '198.51.100.2',
+          port: 22,
+          system: 'aarch64-linux'
+        }
+      ],
+      conf_map = new Map([['cmp-a', ['anydb/compact']]]),
+      [step] = await binDeploy({
+        srv: 'anydb/compact',
+        unit: 'anydb-compactd',
+        bin: 'anydb-compactd',
+        user: 'anydb',
+        pkg: 'anydb_compact',
+        src: '/root/rs/any/anydb',
+        features: 'quic-mtls',
+        action: 'reload',
+        host_li,
+        conf_map,
+        dry_run: true
+      })
+    expect(step.reload_cmd).toContain("systemctl reload 'anydb-compactd'")
+    expect(step.reload_cmd).toContain(
+      "systemctl is-active --quiet 'anydb-compactd'"
     )
+    await expect(
+      binDeploy({
+        srv: 'anydb/compact',
+        unit: 'anydb-compactd',
+        action: 'stop',
+        host_li,
+        conf_map,
+        dry_run: true
+      })
+    ).rejects.toThrow('Invalid action: stop')
 
-    const build = remoteBuildCmd({
-      src_dir: '/root/rs/any/anydb',
-      pkg: 'anydb_compact',
-      bin: 'anydb-compactd',
-      user: 'anydb',
-      features: 'quic-mtls'
-    })
-    expect(build).toContain("cargo build --release -p 'anydb_compact'")
-    expect(build).toContain("-o 'anydb' -g 'anydb'")
-    expect(build).toContain("--features 'quic-mtls'")
-    expect(build).toContain(
+    expect(step.build_cmd).toContain("cargo build --release -p 'anydb_compact'")
+    expect(step.build_cmd).toContain("-o 'anydb' -g 'anydb'")
+    expect(step.build_cmd).toContain("--features 'quic-mtls'")
+    expect(step.build_cmd).toContain(
       "mv -f '/opt/bin/anydb-compactd.new' '/opt/bin/anydb-compactd'"
     )
   })
@@ -283,7 +316,7 @@ describe('soft binary hot-swap deployment helpers', () => {
     expect(plan_li[0].mode).toBe('upload')
     expect(plan_li[0].action).toBe('reload')
 
-    const srv_plan = deployPlanBuild({
+    const srv_plan = await binDeploy({
       srv: 'anydb/srv',
       unit: 'anydbd',
       bin: 'anydbd',
@@ -304,14 +337,19 @@ describe('soft binary hot-swap deployment helpers', () => {
           port: 2222,
           system: 'x86_64-linux'
         }
-      ]
+      ],
+      conf_map: new Map([
+        ['srv-a', ['anydb/srv']],
+        ['srv-v6', ['anydb/srv']]
+      ]),
+      dry_run: true
     })
     expect(srv_plan[0].ip).toBe('198.51.100.1')
     expect(srv_plan[1].ip).toBe('2001:db8::5')
     expect(srv_plan[0].mode).toBe('remote-build')
     expect(srv_plan[0].build_cmd).toContain('--release')
 
-    const ws_plan = deployPlanBuild({
+    const ws_plan = await binDeploy({
       srv: 'anydb/srv',
       host_li: [
         {
@@ -321,7 +359,9 @@ describe('soft binary hot-swap deployment helpers', () => {
           port: 22,
           system: 'x86_64-linux'
         }
-      ]
+      ],
+      conf_map: new Map([['srv-ws-v4', ['anydb/srv']]]),
+      dry_run: true
     })
     expect(ws_plan[0].ip).toBe('2001:db8::6')
 
@@ -346,13 +386,15 @@ describe('soft binary hot-swap deployment helpers', () => {
         system: 'x86_64-linux'
       }
     ]) {
-      expect(() =>
-        deployPlanBuild({
+      await expect(
+        binDeploy({
           srv: 'anydb/compact',
           local_bin: '/tmp/anydb-compactd',
-          host_li: [bad_host]
+          host_li: [bad_host],
+          conf_map: new Map([[bad_host.name, ['anydb/compact']]]),
+          dry_run: true
         })
-      ).toThrow('Missing deploy IP for host: ' + bad_host.name)
+      ).rejects.toThrow('Missing deploy IP for host: ' + bad_host.name)
     }
   })
 
