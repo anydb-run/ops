@@ -1,12 +1,12 @@
 import write from '@3-/write'
 import { sleep } from 'bun'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ET_NAME, ET_OS_MAC_ARM64, etTomlBuild } from 'lib/net/easytier.js'
 import $ from 'lib/zx.js'
-import { ET_VER, TMP_DIR, etZipFetch } from './pkg.js'
+import { ET_VER, etZipFetch } from './pkg.js'
 
 const MAC_BIN_DIR = '/opt/homebrew/bin',
   MAC_CONF_PATH = '/opt/homebrew/etc/easytier/config.toml',
@@ -52,13 +52,15 @@ const MAC_BIN_DIR = '/opt/homebrew/bin',
       if (stage_only)
         throw new Error('Install the pinned EasyTier version first')
       const zip_path = await etZipFetch(ET_OS_MAC_ARM64),
-        ext_dir = join(TMP_DIR, 'mac-extract')
-      await rm(ext_dir, { recursive: true, force: true })
-      await mkdir(ext_dir, { recursive: true })
-      await $`unzip -qo ${zip_path} -d ${ext_dir}`
-      const sub_dir = join(ext_dir, 'easytier-macos-aarch64')
-      await $`install -m 0755 ${join(sub_dir, 'easytier-core')} ${core_bin}`
-      await $`install -m 0755 ${join(sub_dir, 'easytier-cli')} ${cli_bin}`
+        ext_dir = await mkdtemp(join(tmpdir(), 'easytier-mac-'))
+      try {
+        await $`unzip -qo ${zip_path} -d ${ext_dir}`
+        const sub_dir = join(ext_dir, 'easytier-macos-aarch64')
+        await $`install -m 0755 ${join(sub_dir, 'easytier-core')} ${core_bin}`
+        await $`install -m 0755 ${join(sub_dir, 'easytier-cli')} ${cli_bin}`
+      } finally {
+        await rm(ext_dir, { recursive: true, force: true })
+      }
     } else {
       console.log('==> Local easytier-core already at v' + ET_VER)
     }

@@ -8,7 +8,10 @@
   "softHash": {
     "easytier": {
       "x86_64-linux": "sha256-jcT4V2x6SXjB8ABjABS3XsiNFy9ssQk15yCS3dXsepo=",
-      "aarch64-linux": "sha256-f014rv50N9fyEwiaxxhJiGZenE0f8WO4rQhjfByIuwo="
+      "aarch64-linux": "sha256-f014rv50N9fyEwiaxxhJiGZenE0f8WO4rQhjfByIuwo=",
+      "aarch64-darwin": "sha256-Oh9mAjfeR1y6SpZEuV4ERpxPeMYXyaaOnNf0HZcG+U0=",
+      "x86_64-windows": "sha256-YnnOGJBvNFNFeAsvDFBxJfyuhhpUxFzGLv5Y1TEt5Gs=",
+      "aarch64-windows": "sha256-X29yAk35PBf6mHGVabdpKYy3LPUo50N480OsTRNqQAM="
     },
     "jcode": {
       "x86_64-linux": "sha256-uBiN639lsSl1cL//IT6OiRU4iV7PdxkBjomBATLHNy8=",

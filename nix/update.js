@@ -23,6 +23,12 @@ const RELEASE_SYS_SLUG_LI = [
     ['x86_64-linux', 'linux-x86_64'],
     ['aarch64-linux', 'linux-aarch64']
   ],
+  ET_SYS_SLUG_LI = [
+    ...RELEASE_SYS_SLUG_LI,
+    ['aarch64-darwin', 'macos-aarch64'],
+    ['x86_64-windows', 'windows-x86_64'],
+    ['aarch64-windows', 'windows-arm64']
+  ],
   releaseHashFetch = async (url) => {
     const res = await fetch(url)
     if (!res.ok) {
@@ -139,7 +145,7 @@ for (const pkg of Object.keys(ver.soft || {})) {
     if (pkg === 'easytier') {
       ver.softHash = ver.softHash || {}
       ver.softHash.easytier = {}
-      for (const [sys, slug] of RELEASE_SYS_SLUG_LI) {
+      for (const [sys, slug] of ET_SYS_SLUG_LI) {
         console.log('==> Computing EasyTier SRI hash for ' + sys + '...')
         ver.softHash.easytier[sys] = await etHashFetch(latest_pkg, slug)
       }
